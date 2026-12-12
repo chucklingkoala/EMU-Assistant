@@ -242,7 +242,7 @@ impl App {
                     item.cores.clear();
                     item.status = match item.source {
                         Some(_) => Status::NotChecked,
-                        None => Status::CantUpdate("no update source; set one in Settings > Update sources".into()),
+                        None => Status::CantUpdate(update::no_source_reason(&item.program.dir)),
                     };
                 }
                 ui.add_space(4.0);

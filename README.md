@@ -340,6 +340,20 @@ Emulators that live **outside** the ES-DE folder are still copied, to the same p
 ## Tips & troubleshooting
 
 - **An emulator shows "not installed":** ES-DE couldn't find it with its find rules either. Check that it's in the `Emulators\` folder under the name ES-DE expects (see the ES-DE user guide).
+- **An emulator in the `Emulators` folder isn't copied or updated:** ES-DE has no find rule for it, so ES-DE can't start it either. Such folders are listed greyed out under **Emulators** in the Export side panel, *no ES-DE find rule uses it*. This happens with newer emulators and forks ES-DE doesn't ship rules for, such as Eglantine. Teach ES-DE about it with two files in `ES-DE\custom_systems`:
+  - `es_find_rules.xml`, where to find it:
+    ```xml
+    <ruleList>
+        <emulator name="EGLANTINE">
+            <rule type="staticpath">
+                <entry>%ESPATH%\Emulators\eglantine\eglantine.exe</entry>
+            </rule>
+        </emulator>
+    </ruleList>
+    ```
+  - `es_systems.xml`, which system uses it: copy that system's `<system>` entry from `resources\systems\windows\es_systems.xml` and add a line such as `<command label="Eglantine (Standalone)">%EMULATOR_EGLANTINE% -f -g %ROM%</command>`. A custom entry replaces the bundled one, so keep its other commands.
+
+  Then pick it in ES-DE (**Other settings > Alternative emulators**) to make it the default, or leave it as an alternative and tick it in EMU Assistant's Emulators panel. In **Update programs** it shows up too. Programs that ship their own updater, like Eglantine, are marked *updates itself* unless you give them an update source.
 - **A system is missing from the list:** only systems with at least one game file are shown. Folders containing only `systeminfo.txt` don't count.
 - **`noload.txt`:** systems that ES-DE skips because of a `noload.txt` file are flagged in the list.
 - **Check what EMU Assistant sees without the GUI:**

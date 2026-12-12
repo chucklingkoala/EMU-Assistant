@@ -160,6 +160,21 @@ fn installed_text(p: &Program) -> String {
     exe_unix(&p.exe).map(|t| format!("build of {}", version::date_text(t))).unwrap_or_else(|| "unknown".into())
 }
 
+/// Why a program without an update source isn't updated. Programs that ship their own
+/// updater (e.g. `eglantine-updater.exe`) are said to update themselves.
+pub fn no_source_reason(dir: &Path) -> String {
+    let updater = fs::read_dir(dir).ok().and_then(|rd| {
+        rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|n| {
+            let l = n.to_lowercase();
+            l.ends_with(".exe") && (l.contains("updater") || l == "update.exe")
+        })
+    });
+    match updater {
+        Some(exe) => format!("updates itself with {exe}; or set an update source in Settings > Update sources"),
+        None => "no update source; set one in Settings > Update sources".into(),
+    }
+}
+
 /// The list before any network check: installed versions and the programs that can't be updated.
 pub fn local_items(programs: Vec<Program>, overrides: &BTreeMap<String, SourceSpec>) -> Vec<UpdateItem> {
     programs
@@ -169,7 +184,7 @@ pub fn local_items(programs: Vec<Program>, overrides: &BTreeMap<String, SourceSp
             let status = if scan::is_program_files(&p.dir) {
                 Status::CantUpdate("installed with an installer; use its own updater".into())
             } else if source.is_none() {
-                Status::CantUpdate("no update source; set one in Settings > Update sources".into())
+                Status::CantUpdate(no_source_reason(&p.dir))
             } else {
                 Status::NotChecked
             };
@@ -258,7 +273,7 @@ fn check_one(http: &Http, item: &mut UpdateItem, opts: &Opts, status: &dyn Fn(St
         return;
     }
     let Some(spec) = item.source.clone() else {
-        item.status = Status::CantUpdate("no update source; set one in Settings > Update sources".into());
+        item.status = Status::CantUpdate(no_source_reason(&item.program.dir));
         return;
     };
     status(format!("Checking {}…", item.id()));
@@ -1101,6 +1116,14 @@ mod tests {
         assert_eq!(fs::read(dir.join("emu-x64.exe")).unwrap(), b"exe");
         assert!(dir.join(r"data\a.bin").is_file());
         assert_eq!(read_marker(&dir).unwrap().version, "1.0");
+    }
+
+    #[test]
+    fn programs_with_their_own_updater_say_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(no_source_reason(tmp.path()).starts_with("no update source"));
+        fs::write(tmp.path().join("eglantine-updater.exe"), "x").unwrap();
+        assert!(no_source_reason(tmp.path()).starts_with("updates itself with eglantine-updater.exe"));
     }
 
     #[test]

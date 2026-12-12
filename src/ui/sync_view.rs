@@ -350,6 +350,18 @@ impl App {
                         }
                     }
                 }
+                if self.mode == Mode::Export && !cat.unused_emulators.is_empty() {
+                    ui.add_space(4.0);
+                    for d in &cat.unused_emulators {
+                        let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        ui.label(RichText::new(format!("x {name}: no ES-DE find rule uses it")).color(Color32::GRAY)).on_hover_text(format!(
+                            "{}\nES-DE has no find rule that points into this folder, so ES-DE can't start it, \
+                             and EMU Assistant doesn't copy or update it.\nAdd a custom find rule for it in \
+                             ES-DE\\custom_systems\\es_find_rules.xml (see the README, Tips & troubleshooting).",
+                            d.display()
+                        ));
+                    }
+                }
             });
         });
     }

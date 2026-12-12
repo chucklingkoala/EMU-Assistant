@@ -85,6 +85,10 @@ pub struct Catalog {
     pub globals: Vec<GlobalEntry>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// Folders in the ES-DE folder's `Emulators` that no find rule leads to: ES-DE can't
+    /// start what is in them, so they are neither copied nor updated.
+    #[serde(default)]
+    pub unused_emulators: Vec<PathBuf>,
 }
 
 pub fn is_es_root(p: &Path) -> bool {
@@ -286,12 +290,28 @@ fn scan_with(es_root: &Path, workers: usize, cancel: &AtomicBool, status: &mut d
         .collect();
 
     Ok(Catalog {
+        unused_emulators: unused_emulator_folders(&es_root, &rules),
         roots: Roots { es_root, rom_dir, media_dir },
         systems: syslist,
         emulators,
         globals,
         warnings,
     })
+}
+
+/// Folders directly in `<ES-DE>\Emulators` that no find rule (bundled or custom) resolves
+/// into. ES-DE never starts an emulator from such a folder.
+pub fn unused_emulator_folders(es_root: &Path, rules: &find_rules::Rules) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(es_root.join("Emulators")) else { return Vec::new() };
+    let known: Vec<PathBuf> = rules.keys().filter_map(|id| find_rules::resolve_static(id, rules, es_root)).map(|f| f.dir).collect();
+    let mut out: Vec<PathBuf> = rd
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| normalize(&e.path()))
+        .filter(|d| !known.iter().any(|k| is_under(k, d)))
+        .collect();
+    out.sort_by_key(|d| d.to_string_lossy().to_lowercase());
+    out
 }
 
 /// Emulator ids referenced by a launch command. Commands without `%EMULATOR_..%`
@@ -449,6 +469,12 @@ pub fn print_catalog(cat: &Catalog, games: bool) {
             e.note.as_ref().map(|n| format!("  [{n}]")).unwrap_or_default()
         );
     }
+    if !cat.unused_emulators.is_empty() {
+        println!("\nNot used by ES-DE (no find rule points into these folders, so they are not copied or updated):");
+        for d in &cat.unused_emulators {
+            println!("  {}", d.display());
+        }
+    }
     println!("\nES-DE groups:");
     for g in &cat.globals {
         println!("  {:<16} {:>10}  {}", g.id, human_bytes(g.bytes), g.src.display());
@@ -528,6 +554,27 @@ pub(crate) mod tests {
         let prog = cat.globals.iter().find(|g| g.id == "esde_program").unwrap();
         // ES-DE.exe + resources only: Emulators, ROMs and the ES-DE data folder are excluded
         assert_eq!(prog.bytes, 3 + dir_size(&es.join("resources"), &[], true).1);
+    }
+
+    #[test]
+    fn reports_emulator_folders_no_rule_uses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (es, _) = fake_install(tmp.path());
+        fs::create_dir_all(es.join(r"Emulators\eglantine")).unwrap();
+        fs::write(es.join(r"Emulators\eglantine\eglantine.exe"), "x").unwrap();
+        let cat = scan(&es, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let names: Vec<_> = cat.unused_emulators.iter().map(|d| d.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["eglantine"], "RetroArch and bsnes have rules");
+
+        // a custom find rule makes ES-DE (and EMU Assistant) use it
+        fs::create_dir_all(es.join(r"ES-DE\custom_systems")).unwrap();
+        fs::write(
+            es.join(r"ES-DE\custom_systems\es_find_rules.xml"),
+            r#"<ruleList><emulator name="EGLANTINE"><rule type="staticpath"><entry>%ESPATH%\Emulators\eglantine\eglantine.exe</entry></rule></emulator></ruleList>"#,
+        )
+        .unwrap();
+        let cat = scan(&es, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!(cat.unused_emulators.is_empty());
     }
 
     #[test]
