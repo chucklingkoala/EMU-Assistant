@@ -21,6 +21,7 @@ impl App {
                         (SettingsTab::Deploy, "Deploy"),
                         (SettingsTab::Updates, "Updates"),
                         (SettingsTab::Sources, "Update sources"),
+                        (SettingsTab::About, "About"),
                     ] {
                         if ui.selectable_label(self.settings_tab == tab, format!(" {label} ")).clicked() {
                             self.settings_tab = tab;
@@ -46,9 +47,18 @@ impl App {
                         ui.separator();
                         check(ui, &mut cfg.check_app_updates, true, "Check for EMU Assistant updates at startup",
                             "Looks up the latest EMU Assistant release on GitHub each time the program starts.");
+                    }
+                    SettingsTab::About => {
                         ui.horizontal(|ui| {
-                            ui.label(format!("EMU Assistant {}", app_update::VERSION));
-                            if ui.add_enabled(self.app_rx.is_none(), egui::Button::new("Check now")).clicked() {
+                            ui.add(egui::Image::new(egui::load::SizedTexture::new(self.icon.id(), egui::vec2(48.0, 48.0))));
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(format!("{APP_NAME} {}", app_update::VERSION)).size(20.0).strong().color(Color32::WHITE));
+                                ui.label(RichText::new("Pack up your ES-DE setup and take it with you.").weak());
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(self.app_rx.is_none(), egui::Button::new("Check for updates")).clicked() {
                                 check_now = true;
                             }
                             if let Some((text, bad)) = &self.app_check_note {
@@ -58,6 +68,30 @@ impl App {
                                 open_app = true;
                             }
                         });
+                        ui.separator();
+                        const REPO: &str = env!("CARGO_PKG_REPOSITORY");
+                        for (text, url) in [
+                            ("Help and documentation", format!("{REPO}#readme")),
+                            ("What's new (releases)", format!("{REPO}/releases")),
+                            ("Report a problem", format!("{REPO}/issues")),
+                            ("ES-DE website", "https://es-de.org".to_string()),
+                        ] {
+                            ui.hyperlink_to(text, &url).on_hover_text(&url);
+                        }
+                        ui.separator();
+                        if let Some(dir) = config::app_dir() {
+                            ui.horizontal(|ui| {
+                                ui.label("Settings and logs");
+                                if ui.button("Open folder").clicked() {
+                                    let _ = std::fs::create_dir_all(&dir);
+                                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                                }
+                                ui.label(RichText::new(dir.display().to_string()).small().weak());
+                            });
+                        }
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Created by ChucklingKoala, developed together with Claude (Anthropic). MIT License.").weak());
+                        ui.label(RichText::new("EMU Assistant is an independent tool and is not affiliated with the ES-DE project.").small().weak());
                     }
                     SettingsTab::Export => {
                         check(ui, &mut cfg.exclude_cheats, true, "Skip RetroArch cheats",
@@ -187,6 +221,12 @@ impl App {
                             cfg.update_sources.remove(&id);
                             spec = builtin.clone().unwrap_or_default();
                             row_changed = true;
+                        }
+                        if let Some(url) = spec.web_url() {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let text = if spec.kind == Kind::Url { "Open link" } else { "Open releases page" };
+                                ui.hyperlink_to(RichText::new(text).small(), &url).on_hover_text(&url);
+                            });
                         }
                     });
                     egui::Grid::new(format!("src_{id}")).num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {

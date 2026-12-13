@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::Config;
 use crate::drives::DriveInfo;
+use crate::extras::DriveEmu;
 use crate::fsutil::human_bytes;
 use crate::games::GameList;
 use crate::plan::{Plan, Selection};
@@ -78,8 +79,26 @@ pub fn relevant_emus(cat: &Catalog, sel: &Selection) -> BTreeMap<String, (bool, 
     m
 }
 
-/// The emulators that go along: ticked automatically when in use, unless overridden.
+/// The catalog's emulators that no selected system uses, which can be ticked by hand.
+pub fn other_emus(cat: &Catalog, sel: &Selection) -> Vec<String> {
+    let relevant = relevant_emus(cat, sel);
+    cat.emulators.values().filter(|e| e.copyable && !relevant.contains_key(&e.id)).map(|e| e.id.clone()).collect()
+}
+
+/// The emulators to add to a drive another machine set up: only ones ticked by hand, from
+/// the `Emulators` folder, that the drive lacks.
+pub fn added_emus(cat: &Catalog, overrides: &BTreeMap<String, bool>, drive: &BTreeMap<String, DriveEmu>) -> BTreeSet<String> {
+    drive
+        .iter()
+        .filter(|(id, st)| st.missing() && overrides.get(*id) == Some(&true) && cat.emulators.get(*id).is_some_and(|e| e.copyable))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// The emulators that go along: ticked automatically when in use, unless overridden, and
+/// the others that were ticked by hand.
 pub fn effective_emus(cat: &Catalog, sel: &Selection, overrides: &BTreeMap<String, bool>) -> BTreeSet<String> {
+    let others = other_emus(cat, sel).into_iter().filter(|id| overrides.get(id) == Some(&true));
     relevant_emus(cat, sel)
         .into_iter()
         .filter(|(id, (in_use, _))| {
@@ -88,6 +107,7 @@ pub fn effective_emus(cat: &Catalog, sel: &Selection, overrides: &BTreeMap<Strin
                 .is_some_and(|e| e.copyable && overrides.get(id).copied().unwrap_or(*in_use && e.auto))
         })
         .map(|(id, _)| id)
+        .chain(others)
         .collect()
 }
 

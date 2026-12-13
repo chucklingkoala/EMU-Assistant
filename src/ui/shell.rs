@@ -16,6 +16,10 @@ impl App {
             ui.add_enabled_ui(!busy, |ui| {
                 if ui.selectable_label(self.mode == Mode::Export, "  Export to drive  ").clicked() && self.mode != Mode::Export {
                     self.mode = Mode::Export;
+                    // the drive's own ES-DE is for updating, not a source to export
+                    if self.drive_es.as_ref().is_some_and(|d| eq_ci(d, &self.es_root_path())) {
+                        self.es_root.clear();
+                    }
                     let stale = self.export_cat.as_ref().is_none_or(|c| !eq_ci(&c.roots.es_root, &self.es_root_path()));
                     if stale && !self.es_root.trim().is_empty() {
                         self.start_scan();
@@ -55,6 +59,9 @@ impl App {
                     self.mode = Mode::Update;
                     self.plan = None;
                     self.progress = None;
+                    if let (true, Some(d)) = (self.es_root.trim().is_empty(), &self.drive_es) {
+                        self.es_root = d.display().to_string();
+                    }
                     if self.upd_root.as_ref().is_none_or(|r| !eq_ci(r, &self.es_root_path())) {
                         self.load_programs();
                     }

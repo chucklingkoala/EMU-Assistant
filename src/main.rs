@@ -6,6 +6,7 @@ mod deploy;
 mod drives;
 mod esde;
 mod export;
+mod extras;
 mod fsutil;
 mod games;
 mod gauge;

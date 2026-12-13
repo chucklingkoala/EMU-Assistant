@@ -106,7 +106,7 @@ impl App {
         if let Some((_, owner)) = &self.export_merge {
             ui.colored_label(
                 ACCENT,
-                format!("This is a direct-play drive set up by {owner}: only this machine's ROMs and scraped media are added. Files already on the drive are kept."),
+                format!("This is a direct-play drive set up by {owner}: this machine's ROMs, scraped media and the emulators you tick are added. Everything already on the drive is kept."),
             );
         }
         if let Some(a) = action {
@@ -267,11 +267,13 @@ impl App {
             ui.separator();
             ui.add_enabled_ui(!busy, |ui| {
                 ui.heading("Options");
-                ui.checkbox(&mut self.sel.gamelists, "Gamelists of selected systems");
-                ui.checkbox(&mut self.sel.media, "Scraped media of selected systems");
                 let merging = self.mode == Mode::Export && self.export_merge.is_some();
+                if !merging {
+                    ui.checkbox(&mut self.sel.gamelists, "Gamelists of selected systems");
+                }
+                ui.checkbox(&mut self.sel.media, "Scraped media of selected systems");
                 if merging {
-                    ui.label(RichText::new("Adding to a direct-play drive: gamelists, emulators and ES-DE files are not sent, nothing is deleted.").small().weak());
+                    ui.label(RichText::new("Adding to a direct-play drive: gamelists and ES-DE files are not sent, nothing is replaced or deleted.").small().weak());
                 } else {
                     ui.checkbox(&mut self.prune, "Delete files missing from source").on_hover_text(
                         "Mirror mode for ROMs and scraped media of the selected systems: destination files that no longer exist in the source are deleted. Emulators and ES-DE files are never deleted. You will be asked to confirm.",
@@ -298,6 +300,12 @@ impl App {
                 });
 
                 let Some(cat) = cat else { return };
+                if merging {
+                    ui.separator();
+                    ui.heading("Emulators");
+                    self.ui_emus_to_add(ui, &cat);
+                    return;
+                }
                 ui.separator();
                 ui.heading("ES-DE");
                 for g in &cat.globals {
@@ -350,19 +358,104 @@ impl App {
                         }
                     }
                 }
-                if self.mode == Mode::Export && !cat.unused_emulators.is_empty() {
-                    ui.add_space(4.0);
-                    for d in &cat.unused_emulators {
-                        let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        ui.label(RichText::new(format!("x {name}: no ES-DE find rule uses it")).color(Color32::GRAY)).on_hover_text(format!(
-                            "{}\nES-DE has no find rule that points into this folder, so ES-DE can't start it, \
-                             and EMU Assistant doesn't copy or update it.\nAdd a custom find rule for it in \
-                             ES-DE\\custom_systems\\es_find_rules.xml (see the README, Tips & troubleshooting).",
-                            d.display()
-                        ));
-                    }
-                }
+                self.ui_other_emus(ui, &cat);
             });
+        });
+    }
+
+    /// The emulators no ticked console uses: from this PC's `Emulators` folder (Export), or
+    /// on the drive (Deploy). Never ticked by themselves.
+    fn ui_other_emus(&mut self, ui: &mut egui::Ui, cat: &Catalog) {
+        let others = select::other_emus(cat, &self.sel);
+        if others.is_empty() {
+            return;
+        }
+        ui.add_space(6.0);
+        let export = self.mode == Mode::Export;
+        ui.label(RichText::new("Not used by the ticked consoles").strong()).on_hover_text(if export {
+            "The other emulators in your ES-DE folder's Emulators folder. Tick the ones to take along."
+        } else {
+            "Other emulators on the drive. Tick the ones to copy."
+        });
+        let mut register = None;
+        for id in others {
+            let Some(e) = cat.emulators.get(&id) else { continue };
+            self.ui_emu_to_add(ui, e, &mut register);
+        }
+        if let Some(id) = register {
+            self.register_on_drive(&id);
+        }
+    }
+
+    /// Export to a drive another PC set up: this PC's emulators that the drive lacks.
+    fn ui_emus_to_add(&mut self, ui: &mut egui::Ui, cat: &Catalog) {
+        let mut register = None;
+        let (mut shown, mut there) = (0, 0);
+        for e in cat.emulators.values() {
+            match self.drive_emus.get(&e.id) {
+                Some(st) if st.missing() || st.register => {
+                    if shown == 0 {
+                        ui.label(RichText::new("Not on the drive yet. Tick the ones to add.").weak());
+                    }
+                    shown += 1;
+                    self.ui_emu_to_add(ui, e, &mut register);
+                }
+                Some(_) => there += 1,
+                None => {}
+            }
+        }
+        if there > 0 {
+            let all = if shown == 0 { "All your emulators are" } else { "Already" };
+            ui.label(RichText::new(format!("{all} on the drive ({there}); they are left as they are.")).small().weak());
+        }
+        if let Some(id) = register {
+            self.register_on_drive(&id);
+        }
+    }
+
+    /// One emulator that goes along only when ticked, with what the drive knows about it.
+    fn ui_emu_to_add(&mut self, ui: &mut egui::Ui, e: &scan::EmuEntry, register: &mut Option<String>) {
+        let name = emu_name(&e.id);
+        let st = if self.mode == Mode::Export { self.drive_emus.get(&e.id).cloned() } else { None };
+        let merging = self.mode == Mode::Export && self.export_merge.is_some();
+        let mut tip = format!("Folder: {}", e.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default());
+        if let Some(n) = &e.note {
+            tip.push_str(&format!("\n{n}"));
+        }
+        if st.as_ref().is_some_and(|s| !s.launchable) {
+            tip.push_str(
+                "\nES-DE has no launch command for it, here or on the drive, so it can be copied but ES-DE can't start it. \
+                 See the README, Tips & troubleshooting, to add one.",
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            if merging && st.as_ref().is_some_and(|s| !s.missing()) {
+                ui.label(&name).on_hover_text(&tip);
+            } else {
+                let mut on = self.sel.emulators.contains(&e.id);
+                let text = format!("{name}  ({})", human_bytes(emu_bytes(e, &self.sel)));
+                if ui.checkbox(&mut on, text).on_hover_text(&tip).changed() {
+                    self.emu_override.insert(e.id.clone(), on);
+                }
+            }
+            let Some(st) = st else { return };
+            if st.unfinished {
+                ui.label(RichText::new("not completely copied yet").small().color(WARN));
+            } else if st.missing() && !merging {
+                ui.label(RichText::new("not on the drive").small().color(ACCENT));
+            } else if st.register {
+                ui.label(RichText::new("on the drive, but its ES-DE doesn't know it").small().color(WARN));
+                if ui
+                    .small_button("Register")
+                    .on_hover_text("Adds your find rule and launch command for it to the ES-DE on the drive. Nothing that is there is changed.")
+                    .clicked()
+                {
+                    *register = Some(e.id.clone());
+                }
+            }
+            if !st.launchable {
+                ui.label(RichText::new("no launch command").small().weak()).on_hover_text(&tip);
+            }
         });
     }
 

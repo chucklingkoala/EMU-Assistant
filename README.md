@@ -40,8 +40,9 @@ Copies are **incremental and resumable**. Files that are already up to date are 
 - **Pick single games** of a system, e.g. only the Switch games you're playing right now. Their updates and DLC from `_Updates` come along automatically.
 - **Profiles** for several devices: one selection for the ROG Ally, another for the Legion Go, on one shared drive or a drive each. Deploy on each device ticks its own part.
 - **Bring saves back** from the handheld to the main machine: saves and save states are found in the emulator folders and ticked for you, and every save they replace is kept in a backup zip.
-- **Direct play from the drive:** on a fast external SSD, start ES-DE right from the drive on any Windows PC. A report shows what's ready, what will be fixed and which emulators are missing or keep their settings on each PC; missing emulators and RetroArch cores can be downloaded. Other PCs can add their ROMs to the same drive. Fully reversible.
+- **Direct play from the drive:** on a fast external SSD, start ES-DE right from the drive on any Windows PC. A report shows what's ready, what will be fixed and which emulators are missing or keep their settings on each PC; missing emulators and RetroArch cores can be downloaded. Other PCs can add their ROMs, and emulators the drive lacks, to the same drive. Fully reversible.
 - **Automatic emulator detection** using ES-DE's own `es_systems.xml` and `es_find_rules.xml`. It respects the alternative emulators you picked in ES-DE, for a whole system or for individual games.
+- **Slot in any other emulator:** Export also lists the rest of your `Emulators` folder and shows which ones the drive doesn't have. Tick the ones to add, including emulators ES-DE ships no rules for, and the drive's ES-DE is set up to start them.
 - **Fuel-can gauge** showing how full the destination drive will be after the sync, and a warning before you run out of space.
 - **Mirrored paths:** `D:\Games\ROMs\snes` on the main box becomes `E:\Games\ROMs\snes` on the drive.
 - **Relocatable deploy:** put ES-DE on `C:` and the ROMs on an SD card if you like. `es_settings.xml` is updated to match.
@@ -108,6 +109,20 @@ Click the **Games** button of a system (it shows `50 games`) to open the game pi
 The picker also works in **Deploy** mode, where it lists the games on the drive, so you can put only some of them on the handheld.
 
 Exporting again later only copies what changed. Selecting more consoles adds them to the same drive. Drives exported with an older version (which used `EMU Assistant\` and `EMU Assistant.exe`) are still recognized and are switched to the new names on the next export.
+
+#### Adding other emulators
+
+The emulators your ticked consoles use go along by themselves. Below them, **Not used by the ticked consoles** lists everything else in your ES-DE folder's `Emulators` folder, and says which ones are *not on the drive*. Nothing there is ticked for you; tick an emulator to take its whole folder along. The ticks are remembered, per profile.
+
+On a [Direct play](#4-direct-play-run-es-de-straight-from-the-drive) drive that another PC set up, the list shows only the emulators the drive lacks. An emulator that is already on the drive, with its settings and saves, is never touched.
+
+ES-DE starts an emulator only when it knows where to find it and which command to use. When you add one that ES-DE ships no rules for (such as Eglantine), EMU Assistant adds **your own** custom find rule and launch command for it to the ES-DE on the drive. It is added after the drive's other choices for that console, so the default stays; pick it in ES-DE under **Other settings > Alternative emulators**. Entries already on the drive aren't changed, and a file that is changed is first kept as `.emuasist-bak`.
+
+- *on the drive, but its ES-DE doesn't know it*: you copied the folder there by hand. Press **Register** to add the rule and command.
+- *no launch command*: ES-DE on this PC can't start it either. It can be copied, but see [Tips & troubleshooting](#tips--troubleshooting) to teach ES-DE about it.
+- *not completely copied yet*: an earlier copy was interrupted. Tick it again to finish.
+
+An added emulator brings the settings and saves inside its folder. Deploy lists it like the other emulators on the drive; tick it there to copy it on.
 
 #### Profiles: one selection per device
 
@@ -197,7 +212,7 @@ The original of every file it changes is kept in `EMUAssistant\play-orig` on the
 
 <img src="docs/images/direct-play-merge.png" alt="Export from a second PC to a Direct play drive: only ROMs and media are added, a different file of the same name is kept" width="900">
 
-**Adding ROMs from other PCs.** Export from a second PC to a Direct play drive and EMU Assistant notices that the drive belongs to another machine. It then adds only that PC's **ROMs and scraped media**, into the drive's own ROM and media folders, so ES-DE on the drive lists them. Nothing else is sent: no emulators, ES-DE files, settings, gamelists or saves. Files already on the drive are never overwritten; a game with the same name but different content is kept and listed after Analyze. Nothing is deleted. The new consoles can be deployed from the drive like any others; their emulators show up in the Direct play report, ready to download if the drive doesn't have them. Added games appear unscraped until you scrape them in ES-DE.
+**Adding ROMs from other PCs.** Export from a second PC to a Direct play drive and EMU Assistant notices that the drive belongs to another machine. It then adds that PC's **ROMs and scraped media**, into the drive's own ROM and media folders, so ES-DE on the drive lists them, and the **emulators you tick** (see [Adding other emulators](#adding-other-emulators)). No ES-DE files, settings or gamelists are sent. Files already on the drive are never overwritten; a game with the same name but different content is kept and listed after Analyze. Nothing is deleted. The new consoles can be deployed from the drive like any others; their emulators show up in the Direct play report, ready to download if the drive doesn't have them. Added games appear unscraped until you scrape them in ES-DE.
 
 If the drive's own machine later exports with *Delete files missing from source* on, the ROMs other PCs added are in the delete list too; the confirmation names those PCs.
 
@@ -214,7 +229,7 @@ If the drive's own machine later exports with *Delete files missing from source*
 
 <img src="docs/images/update.png" alt="Update programs screen after a check" width="900">
 
-1. Open the **Update programs** tab. It lists ES-DE and every emulator that ES-DE's find rules locate on this machine. Emulators that aren't installed don't appear and are never checked.
+1. Open the **Update programs** tab. It lists ES-DE, every emulator that ES-DE's find rules locate on this machine, and the emulators in the `Emulators` folder that ES-DE has no rule for. Emulators that aren't installed don't appear and are never checked. Started from an export drive, it opens on the drive's own ES-DE folder, so you can update the emulators on the drive.
 2. Press **Check for updates**. For each program you'll see the installed version, the latest release and the download size.
    - *version unknown*: the program doesn't record its version. EMU Assistant compares build dates to say whether it is probably current. After one update through EMU Assistant the version is known.
    - Programs under `Program Files` were installed with an installer and aren't listed; they're left to their own updater. Launchers such as Steam aren't listed either.
@@ -233,14 +248,14 @@ Update on your main machine, then export: the new versions travel to the drive a
 
 | Program | Source |
 |---|---|
-| ES-DE | ES-DE releases on GitLab (portable zip) |
+| ES-DE | ES-DE's own server, git.es-de.org (portable zip) |
 | RetroArch | stable builds from buildbot.libretro.com; cores from its nightly builds, like RetroArch's online updater |
-| ares, Azahar, Cemu, DOSBox-Staging, DOSBox-X, DuckStation, Flycast, Gearboy, jgenesis, melonDS, Mesen, mGBA, NooDS, Panda3DS, PCSX2, PPSSPP, RPCS3, SameBoy, shadPS4, simple64, Snes9x, Stella, VBA-M, Vita3K, xemu, Xenia Canary, Ymir | the project's GitHub releases |
+| ares, Azahar, Cemu, DOSBox-Staging, DOSBox-X, DuckStation, Eglantine, Flycast, Gearboy, jgenesis, melonDS, Mesen, mGBA, NooDS, Panda3DS, PCSX2, PPSSPP, RPCS3, SameBoy, shadPS4, simple64, Snes9x, Stella, VBA-M, Vita3K, xemu, Xenia Canary, Ymir | the project's GitHub releases |
 | Eden | Eden's releases at git.eden-emu.dev |
 
 <img src="docs/images/settings.png" alt="Settings, Update sources tab" width="900">
 
-Stable releases are used where a project has them; projects that only publish rolling builds get their newest build. For any other emulator, or to choose a different build (e.g. Eden's ROG Ally build), open **⚙ Settings > Update sources** and set a GitHub, GitLab or Gitea/Forgejo repository, or a direct download link, plus an optional file pattern such as `*windows-x64*.zip`.
+Stable releases are used where a project has them; projects that only publish rolling builds get their newest build. For any other emulator, or to choose a different build (e.g. Eden's ROG Ally build), open **⚙ Settings > Update sources** and set a GitHub, GitLab or Gitea/Forgejo repository, or a direct download link, plus an optional file pattern such as `*windows-x64*.zip`. **Open releases page** next to each program opens its source in your browser.
 
 GitHub allows 60 requests an hour without signing in. A check takes one request per program from GitHub (two the first time for projects that only publish test builds). If you hit the limit, add a GitHub token (no permissions needed) under **⚙ Settings > Updates**. EMU Assistant remembers GitHub's answers and asks whether they are still current; with a token, GitHub doesn't count such "unchanged" answers against the limit.
 
@@ -254,7 +269,7 @@ Before the swap, the download is checked against the SHA-256 checksum published 
 
 **From the drive to the handheld:** when you run the drive's `EMUAssistant.exe` on another machine and that machine has an older EMU Assistant (the one you last ran there, or the one in its ES-DE folder), it asks whether to replace it with the newer version from the drive.
 
-Turn the startup check off, or check by hand, under **⚙ Settings > General**. Versions up to 0.3.0 can't update themselves, so download 0.4.0 once from the [releases page](https://github.com/chucklingkoala/EMU-Assistant/releases/latest).
+Turn the startup check off under **⚙ Settings > General**, or check by hand under **⚙ Settings > About**. Versions up to 0.3.0 can't update themselves, so download 0.4.0 once from the [releases page](https://github.com/chucklingkoala/EMU-Assistant/releases/latest).
 
 ## The fuel can
 
@@ -304,12 +319,16 @@ Preferences that stay the same from run to run are behind the **cog** in the top
 | Updates | Backup folder | `<ES-DE>\EMUAssistant\backups` | Where the backup zips go. |
 | Updates | GitHub token | — | Optional, for more than 60 checks an hour. `GITHUB_TOKEN` is used when set. |
 | Update sources | per program | built-in | Where each program's updates come from (see [Where updates come from](#where-updates-come-from)). |
+| About | | | The version, a check for updates, links to this page, the releases and the issue tracker, and the folder with the settings and logs. |
+
+<img src="docs/images/about.png" alt="Settings, About tab" width="900">
 
 **ES-DE section:** choose whether to copy the ES-DE application itself, its settings and custom systems, your themes, custom collections, and the small files in the root of the ROM folder.
 
 **Emulators section:** lists the emulators used by the selected consoles.
 - Emulators in active use are ticked automatically. Emulators that are only configured as an alternative are shown dimmed, and you can tick them.
 - Hover over an emulator to see its folder and which consoles use it.
+- **Not used by the ticked consoles** lists the other emulators in your `Emulators` folder (see [Adding other emulators](#adding-other-emulators)).
 - An emulator shown with an **x** can't be copied, and the reason is given. Usually it isn't installed, or it's a Windows component such as `cmd.exe` used for script launchers.
 
 ## What gets copied
@@ -340,7 +359,7 @@ Emulators that live **outside** the ES-DE folder are still copied, to the same p
 ## Tips & troubleshooting
 
 - **An emulator shows "not installed":** ES-DE couldn't find it with its find rules either. Check that it's in the `Emulators\` folder under the name ES-DE expects (see the ES-DE user guide).
-- **An emulator in the `Emulators` folder isn't copied or updated:** ES-DE has no find rule for it, so ES-DE can't start it either. Such folders are listed greyed out under **Emulators** in the Export side panel, *no ES-DE find rule uses it*. This happens with newer emulators and forks ES-DE doesn't ship rules for, such as Eglantine. Teach ES-DE about it with two files in `ES-DE\custom_systems`:
+- **An emulator says *no launch command*:** ES-DE doesn't know it, so ES-DE can't start it. You can still copy and update it. This happens with newer emulators and forks ES-DE doesn't ship rules for, such as Eglantine. Teach ES-DE about it with two files in `ES-DE\custom_systems`:
   - `es_find_rules.xml`, where to find it:
     ```xml
     <ruleList>
@@ -353,7 +372,9 @@ Emulators that live **outside** the ES-DE folder are still copied, to the same p
     ```
   - `es_systems.xml`, which system uses it: copy that system's `<system>` entry from `resources\systems\windows\es_systems.xml` and add a line such as `<command label="Eglantine (Standalone)">%EMULATOR_EGLANTINE% -f -g %ROM%</command>`. A custom entry replaces the bundled one, so keep its other commands.
 
-  Then pick it in ES-DE (**Other settings > Alternative emulators**) to make it the default, or leave it as an alternative and tick it in EMU Assistant's Emulators panel. In **Update programs** it shows up too. Programs that ship their own updater, like Eglantine, are marked *updates itself* unless you give them an update source.
+  Then pick it in ES-DE (**Other settings > Alternative emulators**) to make it the default, or leave it as an alternative and tick it in EMU Assistant's Emulators panel. When you add the emulator to a drive, EMU Assistant adds these entries to the ES-DE on the drive too.
+  Programs without an update source that ship their own updater are marked *updates itself*.
+- **Eglantine's daily builds:** updates use its stable releases. For the dailies, set the file pattern under **Update sources** to `eglantine_daily-*_windows-x86_64.zip`.
 - **A system is missing from the list:** only systems with at least one game file are shown. Folders containing only `systeminfo.txt` don't count.
 - **`noload.txt`:** systems that ES-DE skips because of a `noload.txt` file are flagged in the list.
 - **Check what EMU Assistant sees without the GUI:**
@@ -374,7 +395,7 @@ Emulators that live **outside** the ES-DE folder are still copied, to the same p
   ```
   EMUAssistant.exe --export [--profile "ROG Ally"] [--dest E:\] ["D:\Emulation\ES-DE"]
   ```
-  This exports the selection you last used in the window, or the profile's, to its destination. It copies only and never deletes anything on the drive, even if *Delete files missing from source* was on. On a [Direct play](#4-direct-play-run-es-de-straight-from-the-drive) drive set up by another PC it adds only this PC's ROMs and media. The exit code is 0 when it finished, 1 when some files failed, and 2 when it didn't start (no such profile, the drive isn't plugged in, not enough space). Each run writes a log to `%APPDATA%\EMUAssistant\logs` (the last 10 are kept).
+  This exports the selection you last used in the window, or the profile's, to its destination. It copies only and never deletes anything on the drive, even if *Delete files missing from source* was on. On a [Direct play](#4-direct-play-run-es-de-straight-from-the-drive) drive set up by another PC it adds only this PC's ROMs and media, and the emulators you ticked that the drive lacks. The exit code is 0 when it finished, 1 when some files failed, and 2 when it didn't start (no such profile, the drive isn't plugged in, not enough space). Each run writes a log to `%APPDATA%\EMUAssistant\logs` (the last 10 are kept).
   To run it every night with Windows Task Scheduler: `schtasks /create /tn "EMU Assistant export" /sc daily /st 03:00 /tr "\"C:\Tools\EMUAssistant.exe\" --export --profile \"ROG Ally\""`.
 - **An update says the download doesn't contain the program:** the project changed its file names. Open **⚙ Settings > Update sources** and adjust the file pattern.
 - Your last ES-DE folder, destination, selection, profiles and settings are remembered in `%APPDATA%\EMUAssistant\config.json`. Settings from earlier versions (`%APPDATA%\EMU Assistant`) are picked up automatically. To keep them somewhere else (for a test, or a portable setup), set the environment variable `EMUASSISTANT_CONFIG_DIR` to a folder.
@@ -406,6 +427,7 @@ src/
   select.rs          default selections, emulators that go along, sizes, space checks
   export.rs          an export run (window and --export), also adding ROMs to a Direct play drive
   bringback.rs       finding and copying saves back, with their backup
+  extras.rs          emulators the drive lacks, and registering them with the drive's ES-DE
   play.rs            Direct play: drive check, enable / turn off, the list of changed files,
                      what Deploy reads instead
   gauge.rs           fuel-can widget

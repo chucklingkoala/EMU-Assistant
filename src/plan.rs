@@ -139,7 +139,7 @@ pub enum Mapper {
     Export { dest_root: PathBuf },
     /// Drive -> target machine: read from the mirror under `pkg_root`, write to remapped roots.
     Deploy { pkg_root: PathBuf, remaps: Vec<(PathBuf, PathBuf)>, overlay: Overlay },
-    /// This machine's ROMs and media -> the folders of a direct-play drive set up by another
+    /// This machine's ROMs, media and added emulators -> the folders of a direct-play drive set up by another
     /// machine.
     Merge { remaps: Vec<(PathBuf, PathBuf)> },
 }
@@ -172,6 +172,7 @@ impl Mapper {
         let mut remaps = vec![
             (this.rom_dir.clone(), mirror(dest_root, &owner.rom_dir)),
             (this.media_dir.clone(), mirror(dest_root, &owner.media_dir)),
+            (this.es_root.join("Emulators"), mirror(dest_root, &owner.es_root.join("Emulators"))),
         ];
         most_specific_first(&mut remaps);
         Mapper::Merge { remaps }
@@ -209,12 +210,15 @@ pub struct PlanOptions {
 }
 
 /// Groups for adding this machine's ROMs (and media) to a direct-play drive another
-/// machine set up: no emulators, ES-DE parts or gamelists. Systems whose ROM folder lies
+/// machine set up, with the selected emulators of its `Emulators` folder (the caller picks
+/// ones the drive lacks): no ES-DE parts or gamelists. Systems whose ROM folder lies
 /// outside this machine's ROM folder can't be placed and are left out with a warning.
 pub fn merge_groups(cat: &Catalog, sel: &Selection) -> (Vec<Group>, Vec<String>) {
     let mut sel = sel.clone();
     sel.gamelists = false;
-    sel.emulators.clear();
+    sel.emulators.retain(|id| {
+        cat.emulators.get(id).and_then(|e| e.dir.as_ref()).is_some_and(|d| crate::extras::folder_of(&cat.roots.es_root, d).is_some())
+    });
     sel.globals.clear();
     let inside = |s: &crate::scan::SysEntry| is_under(&s.rom_dir, &cat.roots.rom_dir) && !eq_ci(&s.rom_dir, &cat.roots.rom_dir);
     let mut warnings = Vec::new();

@@ -107,8 +107,9 @@ pub fn source_for(id: &str, overrides: &BTreeMap<String, SourceSpec>) -> Option<
 /// Find-rule ids for launchers rather than emulators.
 pub(crate) const NOT_EMULATORS: [&str; 2] = ["STEAM", "OS-SHELL"];
 
-/// ES-DE plus every emulator from `es_find_rules.xml` whose exe exists on this machine.
-/// Windows components (cmd.exe and the like) are left out.
+/// ES-DE, every emulator from `es_find_rules.xml` whose exe exists on this machine, and the
+/// emulators in the `Emulators` folder that no find rule leads to (updating them doesn't
+/// need ES-DE to know them). Windows components (cmd.exe and the like) are left out.
 pub fn installed_programs(es_root: &Path) -> Result<Vec<Program>> {
     let es_root = normalize(es_root);
     ensure!(scan::is_es_root(&es_root), "{} does not contain ES-DE.exe", es_root.display());
@@ -143,7 +144,37 @@ pub fn installed_programs(es_root: &Path) -> Result<Vec<Program>> {
             }
         }
     }
+    for dir in scan::unused_emulator_folders(&es_root, &rules) {
+        let Some(p) = program_in_folder(&dir) else { continue };
+        if !out.iter().any(|o| o.id == p.id) {
+            out.push(p);
+        }
+    }
+    // ES-DE stays first, the rest by name
+    out[1..].sort_by(|a, b| a.id.cmp(&b.id));
     Ok(out)
+}
+
+/// The emulator in a folder ES-DE has no find rule for, with the folder name as its id
+/// (`eglantine\eglantine.exe` -> `EGLANTINE`): the exe named like the folder, else the
+/// largest one that isn't a helper.
+fn program_in_folder(dir: &Path) -> Option<Program> {
+    const HELPERS: [&str; 7] = ["updater", "uninst", "setup", "redist", "-cli", "crash", "helper"];
+    let name = dir.file_name()?.to_string_lossy().into_owned();
+    let mut exes: Vec<(u64, PathBuf)> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok().filter(|m| m.is_file())?.len(), e.path())))
+        .filter(|(_, p)| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
+        .collect();
+    exes.sort_by_key(|(len, p)| (std::cmp::Reverse(*len), p.clone()));
+    let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let exe = exes
+        .iter()
+        .find(|(_, p)| stem(p) == name.to_lowercase())
+        .or_else(|| exes.iter().find(|(_, p)| !HELPERS.iter().any(|h| stem(p).contains(h))))
+        .map(|(_, p)| p.clone())?;
+    Some(Program { id: name.to_uppercase(), dir: dir.to_path_buf(), exe })
 }
 
 fn exe_unix(exe: &Path) -> Option<i64> {
@@ -218,10 +249,8 @@ pub fn compute_status(p: &Program, rel: &Release) -> Status {
         (Some(_), Some(_)) => ", probably current",
         _ => "",
     };
-    Status::Unknown(format!(
-        "version unknown{}{hint}",
-        local.map(|t| format!(" (build of {})", version::date_text(t))).unwrap_or_default()
-    ))
+    // the Installed column has the build date
+    Status::Unknown(format!("version unknown{hint}"))
 }
 
 /// Servers asked at the same time by [`check`].
@@ -1116,6 +1145,30 @@ mod tests {
         assert_eq!(fs::read(dir.join("emu-x64.exe")).unwrap(), b"exe");
         assert!(dir.join(r"data\a.bin").is_file());
         assert_eq!(read_marker(&dir).unwrap().version, "1.0");
+    }
+
+    #[test]
+    fn lists_emulators_es_de_has_no_rule_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (es, _) = crate::scan::tests::fake_install(tmp.path());
+        let emus = es.join("Emulators");
+        let put = |p: PathBuf, len: usize| {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, vec![0u8; len]).unwrap();
+        };
+        put(emus.join(r"eglantine\eglantine.exe"), 5);
+        put(emus.join(r"eglantine\eden-cli.exe"), 50);
+        put(emus.join(r"Other Emu\vc_redist.x64.exe"), 90);
+        put(emus.join(r"Other Emu\other-qt.exe"), 9);
+        put(emus.join(r"notes\readme.txt"), 1);
+        let items = local_items(installed_programs(&es).unwrap(), &BTreeMap::new());
+        let get = |id: &str| items.iter().find(|i| i.id() == id);
+        let e = get("EGLANTINE").unwrap();
+        assert!(e.program.exe.ends_with("eglantine.exe"));
+        assert!(e.source.is_some() && e.status == Status::NotChecked, "{e:?}");
+        assert!(get("OTHER EMU").unwrap().program.exe.ends_with("other-qt.exe"));
+        assert!(get("NOTES").is_none());
+        assert_eq!(items.iter().filter(|i| i.id() == "RETROARCH").count(), 1);
     }
 
     #[test]

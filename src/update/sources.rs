@@ -63,13 +63,41 @@ impl SourceSpec {
             Kind::Url => self.repo.clone(),
         }
     }
+
+    /// The page to look at in a browser: the project's releases, or the download link.
+    /// `None` while the source isn't filled in.
+    pub fn web_url(&self) -> Option<String> {
+        let repo = self.repo.trim().trim_matches('/');
+        // owner/repo (GitLab groups can nest); nothing that could be more than a path
+        let path_ok = repo.contains('/') && repo.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c));
+        match self.kind {
+            Kind::GitHub => path_ok.then(|| format!("https://github.com/{repo}/releases")),
+            Kind::GitLab => path_ok.then(|| format!("https://gitlab.com/{repo}/-/releases")),
+            Kind::Gitea => {
+                let host = self.host.trim().trim_start_matches("https://").trim_end_matches('/');
+                let host_ok = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || "-.:".contains(c));
+                (path_ok && host_ok).then(|| format!("https://{host}/{repo}/releases"))
+            }
+            Kind::Buildbot => Some(format!("{BUILDBOT}/stable/")),
+            Kind::Url => {
+                let url = self.repo.trim();
+                (url.starts_with("https://") || url.starts_with("http://")).then(|| url.to_string())
+            }
+        }
+    }
 }
 
 /// Built-in sources by ES-DE emulator id (and `ES-DE` for ES-DE itself).
 pub fn builtin(id: &str) -> Option<SourceSpec> {
     use Kind::*;
     let s = match id {
-        super::ESDE_ID => SourceSpec::new(GitLab, "es-de/emulationstation-de", "*x64_Portable.zip"),
+        // gitlab.com/es-de is only a mirror without releases since the move to their own server
+        super::ESDE_ID => SourceSpec {
+            kind: Gitea,
+            repo: "application/es-de-frontend".into(),
+            host: "git.es-de.org".into(),
+            asset: "*x64_Portable.zip".into(),
+        },
         "RETROARCH" => SourceSpec::new(Buildbot, "", ""),
         "ARES" => SourceSpec::new(GitHub, "ares-emulator/ares", "ares-windows-x64.zip"),
         "AZAHAR" => SourceSpec::new(GitHub, "azahar-emu/azahar", "azahar-windows-msvc-*.zip"),
@@ -83,6 +111,7 @@ pub fn builtin(id: &str) -> Option<SourceSpec> {
             host: "git.eden-emu.dev".into(),
             asset: "Eden-Windows-*-amd64-msvc-standard.zip".into(),
         },
+        "EGLANTINE" => SourceSpec::new(GitHub, "Eglantine-Community/Eglantine", "eglantine-windows-x86_64.zip"),
         "FLYCAST" => SourceSpec::new(GitHub, "flyinghead/flycast", "flycast-win64-*.zip"),
         "GEARBOY" => SourceSpec::new(GitHub, "drhelius/Gearboy", "Gearboy-*-desktop-windows-x64.zip"),
         "JGENESIS" => SourceSpec::new(GitHub, "jsgroth/jgenesis", "jgenesis-*-windows-x86_64.zip"),
@@ -303,6 +332,28 @@ fn direct(http: &Http, spec: &SourceSpec) -> Result<Release> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_to_the_releases_page() {
+        let url = |id: &str| builtin(id).unwrap().web_url().unwrap();
+        assert_eq!(url("PCSX2"), "https://github.com/PCSX2/pcsx2/releases");
+        assert_eq!(url(crate::update::ESDE_ID), "https://git.es-de.org/application/es-de-frontend/releases");
+        assert_eq!(url("EDEN"), "https://git.eden-emu.dev/eden-emu/eden/releases");
+        assert_eq!(url("RETROARCH"), "https://buildbot.libretro.com/stable/");
+        let spec = |kind, repo: &str| SourceSpec { kind, repo: repo.into(), ..Default::default() };
+        assert_eq!(spec(Kind::GitLab, "a/b").web_url().as_deref(), Some("https://gitlab.com/a/b/-/releases"));
+        assert_eq!(spec(Kind::Url, "https://x.org/a.zip").web_url().as_deref(), Some("https://x.org/a.zip"));
+        for bad in [spec(Kind::GitHub, ""), spec(Kind::GitHub, "half"), spec(Kind::Gitea, "a/b"), spec(Kind::Url, r"C:\x.exe"), spec(Kind::GitHub, "a/b c")] {
+            assert_eq!(bad.web_url(), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn eglantine_stable_and_daily_builds() {
+        let stable = ["eglantine-linux-x86_64.tar.gz", "eglantine-windows-x86_64-pgo.zip", "eglantine-windows-x86_64.zip", "eglantine_v1.0.1_windows-x86_64.zip"];
+        let s = builtin("EGLANTINE").unwrap();
+        assert_eq!(pick_asset(stable, &s.asset), Some("eglantine-windows-x86_64.zip"));
+    }
 
     #[test]
     fn picks_assets() {

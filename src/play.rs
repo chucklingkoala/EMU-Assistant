@@ -878,7 +878,7 @@ pub fn launch(pkg: &Path, m: &mut Manifest) -> Result<Vec<String>> {
 }
 
 /// When an export from the ES-DE folder `this_es_root` (on this machine) to the drive
-/// with manifest `m` must only add ROMs: direct play is on and the drive was set up by
+/// with manifest `m` must only add to it (ROMs, media, emulators it lacks): direct play is on and the drive was set up by
 /// another machine or from another ES-DE folder. Returns the drive's roots and owner.
 pub fn merge_owner(m: &Manifest, this_es_root: &Path) -> Option<(crate::scan::Roots, String)> {
     m.play.as_ref()?;
@@ -886,6 +886,50 @@ pub fn merge_owner(m: &Manifest, this_es_root: &Path) -> Option<(crate::scan::Ro
     let other_machine = !here.is_empty() && !m.source_machine.is_empty() && !m.source_machine.eq_ignore_ascii_case(&here);
     let other_folder = !eq_ci(&m.catalog.roots.es_root, this_es_root);
     (other_machine || other_folder).then(|| (m.catalog.roots.clone(), if m.source_machine.is_empty() { "another PC".into() } else { m.source_machine.clone() }))
+}
+
+/// Changes a file of the drive's own setup (not a direct-play fix) with `f`, which gets its
+/// text (`None`: no such file). While the file is as direct play wrote it, the change goes
+/// into its original, so Deploy and Turn off keep it; [`reapply`] then brings the file on
+/// the drive up to date. Otherwise the file itself is changed, keeping a `.emuasist-bak` of
+/// the first version. `Ok(false)`: nothing to change.
+pub fn edit_original(pkg: &Path, m: &mut Manifest, file: &Path, f: impl FnOnce(Option<&str>) -> Result<String>) -> Result<bool> {
+    let pkg = normalize(pkg);
+    let rel = strip_prefix_ci(file, &pkg).with_context(|| format!("{} is not on the drive", file.display()))?;
+    let cur = std::fs::read(long(file)).ok();
+    let ours = m
+        .play
+        .as_mut()
+        .and_then(|p| p.touched.get_mut(&key(&rel)))
+        .filter(|e| cur.as_ref().is_some_and(|c| sha(c) == e.written));
+    if let Some(e) = ours {
+        let orig = orig_of(&pkg, &e.rel);
+        let base = if e.created { None } else { Some(read_text(&orig)?) };
+        let new = f(base.as_deref())?;
+        if base.as_deref() == Some(new.as_str()) {
+            return Ok(false);
+        }
+        std::fs::create_dir_all(long(orig.parent().context("no folder")?))?;
+        write_atomic(&orig, new.as_bytes())?;
+        e.created = false;
+        return Ok(true);
+    }
+    let base = if cur.is_some() { Some(read_text(file)?) } else { None };
+    let new = f(base.as_deref())?;
+    if base.as_deref() == Some(new.as_str()) {
+        return Ok(false);
+    }
+    if base.is_some() {
+        let mut bak = file.as_os_str().to_owned();
+        bak.push(".emuasist-bak");
+        let bak = PathBuf::from(bak);
+        if !bak.exists() {
+            std::fs::copy(long(file), long(&bak)).with_context(|| format!("backing up {}", file.display()))?;
+        }
+    }
+    std::fs::create_dir_all(long(file.parent().context("no folder")?))?;
+    write_atomic(file, new.as_bytes())?;
+    Ok(true)
 }
 
 /// The report as plain text, for the clipboard.
@@ -1294,6 +1338,124 @@ mod tests {
         assert!(cat.systems.iter().any(|x| x.name == "empty"));
         let p = deploy(&s.drive, &s.root.join("ally"));
         assert!(p.copy.iter().any(|i| i.src.ends_with(r"empty\x.bin")));
+    }
+
+    /// A second PC with Eglantine, which ES-DE ships no rules for: a custom rule and a
+    /// launch command in its own ES-DE. Plus a folder ES-DE knows nothing about.
+    fn second_pc(root: &Path) -> PathBuf {
+        let (es, _) = fake_install(&root.join(r"pc2\Stuff"));
+        w(&es.join(r"Emulators\eglantine\eglantine.exe"), "eglantine");
+        w(&es.join(r"Emulators\eglantine\data\a.bin"), "a");
+        w(&es.join(r"Emulators\oldemu\oldemu.exe"), "old");
+        w(&es.join(r"Emulators\RetroArch-Win64\retroarch.cfg"), "pc2 = \"yes\"\n");
+        w(
+            &es.join(find_rules::CUSTOM_REL),
+            "<ruleList><emulator name=\"EGLANTINE\"><rule type=\"staticpath\"><entry>%ESPATH%\\Emulators\\eglantine\\eglantine.exe</entry></rule></emulator></ruleList>",
+        );
+        w(
+            &es.join(crate::esde::systems::CUSTOM_REL),
+            r#"<systemList><system><name>snes</name><fullname>Super Nintendo</fullname><path>%ROMPATH%\snes</path>
+                <command label="Eglantine">%EMULATOR_EGLANTINE% -f -g %ROM%</command></system></systemList>"#,
+        );
+        es
+    }
+
+    fn export_from(es: &Path, drive: &Path, ticked: &[&str]) -> (crate::sync::Report, Vec<String>) {
+        let cfg = crate::config::Config {
+            es_root: Some(es.to_path_buf()),
+            dest: Some(drive.to_path_buf()),
+            copy_exe: Some(false),
+            systems: ["snes".to_string()].into(),
+            emu_override: ticked.iter().map(|t| (t.to_string(), true)).collect(),
+            ..Default::default()
+        };
+        let lines = std::sync::Mutex::new(Vec::new());
+        let r = crate::export::headless(&Default::default(), cfg, &|l| lines.lock().unwrap().push(l)).unwrap();
+        (r, lines.into_inner().unwrap())
+    }
+
+    #[test]
+    fn another_pc_slots_in_an_emulator() {
+        let s = setup();
+        enable_now(&s.drive, &[]);
+        let es = mirror(&s.drive, &s.cat.roots.es_root);
+        let es_b = second_pc(&s.root);
+        let emus = es.join("Emulators");
+
+        // nothing is ticked by itself
+        let (r, _) = export_from(&es_b, &s.drive, &[]);
+        assert!(r.failed.is_empty() && !emus.join("eglantine").exists() && !emus.join("oldemu").exists());
+        let before = snapshot(&emus);
+
+        let (r, log) = export_from(&es_b, &s.drive, &["EGLANTINE", "OLDEMU", "RETROARCH"]);
+        assert!(r.failed.is_empty(), "{r:?}");
+        assert!(emus.join(r"eglantine\data\a.bin").is_file() && emus.join(r"oldemu\oldemu.exe").is_file());
+        // what the drive had is as it was, also the ticked RetroArch
+        let after = snapshot(&emus);
+        assert!(before.iter().all(|(k, v)| after.get(k) == Some(v)));
+        assert_eq!(after.len(), before.len() + 3);
+        assert!(log.iter().any(|l| l.starts_with("OLDEMU") && l.contains("no launch command")), "{log:?}");
+
+        // the drive's ES-DE finds and offers it; its default and direct play's section stay
+        let rules = find_rules::load(&es).unwrap();
+        assert!(is_under(&find_rules::resolve_static("EGLANTINE", &rules, &es).unwrap().exe, &s.drive));
+        assert!(find_rules::resolve_static("DUCKSTATION", &rules, &es).is_some() && rules.contains_key("MINE"));
+        let snes = crate::esde::systems::load(&es).unwrap().into_iter().find(|x| x.name == "snes").unwrap();
+        assert_eq!(snes.commands.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Snes9x", "bsnes", "Eglantine"]);
+        let m = manifest::load(&s.drive).unwrap().unwrap();
+        assert!(m.adding.is_empty());
+        assert!(is_under(m.catalog.emulators["EGLANTINE"].dir.as_ref().unwrap(), &s.cat.roots.es_root), "under the owner's folders");
+        assert!(m.catalog.systems.iter().find(|x| x.name == "snes").unwrap().emus_alt.contains(&"EGLANTINE".to_string()));
+
+        // again: nothing to do, and it isn't offered any more
+        let files = snapshot(&s.drive);
+        let (r, _) = export_from(&es_b, &s.drive, &["EGLANTINE", "OLDEMU"]);
+        assert_eq!((r.copied, snapshot(&s.drive)), (0, files));
+        let cat = scan(&es_b, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let st = crate::extras::drive_state(&cat, &es, &m.adding);
+        assert!(!st["EGLANTINE"].missing() && !st["EGLANTINE"].register && st["EGLANTINE"].launchable);
+        assert!(!st["OLDEMU"].launchable);
+        // a copy that was interrupted is still offered
+        assert!(crate::extras::drive_state(&cat, &es, &["EGLANTINE".to_string()].into())["EGLANTINE"].missing());
+
+        // Deploy hands it out
+        let p = deploy(&s.drive, &s.root.join("ally"));
+        assert!(p.copy.iter().any(|i| i.src.ends_with(r"eglantine\eglantine.exe")));
+        let target = s.root.join(r"ally\ES-DE");
+        assert!(find_rules::resolve_static("EGLANTINE", &find_rules::load(&target).unwrap(), &target).is_some());
+
+        // the owner's next export leaves it alone
+        export(&s.cat, &s.drive);
+        assert!(emus.join(r"eglantine\eglantine.exe").is_file());
+
+        // Turn off undoes direct play only
+        let mut m = manifest::load(&s.drive).unwrap().unwrap();
+        disable(&s.drive, &mut m, true);
+        let custom = read_text(&es.join(find_rules::CUSTOM_REL)).unwrap();
+        assert!(custom.contains("EGLANTINE") && !custom.contains(SECTION_BEGIN), "{custom}");
+        assert!(emus.join(r"eglantine\eglantine.exe").is_file());
+    }
+
+    #[test]
+    fn registers_an_emulator_copied_by_hand() {
+        let s = setup();
+        enable_now(&s.drive, &[]);
+        let es = mirror(&s.drive, &s.cat.roots.es_root);
+        let es_b = second_pc(&s.root);
+        w(&es.join(r"Emulators\eglantine\eglantine.exe"), "copied by hand");
+        let cat = scan(&es_b, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let st = crate::extras::drive_state(&cat, &es, &BTreeSet::new());
+        assert!(st["EGLANTINE"].register && !st["EGLANTINE"].missing());
+
+        let before = snapshot(&es.join("Emulators"));
+        let mut m = manifest::load(&s.drive).unwrap().unwrap();
+        let log = crate::extras::register(&s.drive, &mut m, &cat, &["EGLANTINE".to_string()].into());
+        assert!(log.len() >= 2, "{log:?}");
+        assert_eq!(snapshot(&es.join("Emulators")), before, "only ES-DE's custom files change");
+        let st = crate::extras::drive_state(&cat, &es, &BTreeSet::new());
+        assert!(!st["EGLANTINE"].register && st["EGLANTINE"].launchable);
+        assert!(m.catalog.emulators.contains_key("EGLANTINE"));
+        assert!(crate::extras::register(&s.drive, &mut m, &cat, &["EGLANTINE".to_string()].into()).is_empty(), "once is enough");
     }
 
     #[test]

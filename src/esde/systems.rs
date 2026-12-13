@@ -68,15 +68,18 @@ pub fn parse(xml: &str) -> Result<Vec<SystemDef>> {
     Ok(out)
 }
 
+pub const BUNDLED_REL: &str = r"resources\systems\windows\es_systems.xml";
+pub const CUSTOM_REL: &str = r"ES-DE\custom_systems\es_systems.xml";
+
 /// Loads the bundled Windows systems and applies `ES-DE\custom_systems\es_systems.xml`
 /// on top: entries with the same name replace the bundled ones, new ones are appended.
 pub fn load(es_root: &Path) -> Result<Vec<SystemDef>> {
-    let bundled = es_root.join(r"resources\systems\windows\es_systems.xml");
+    let bundled = es_root.join(BUNDLED_REL);
     if !bundled.is_file() {
         bail!("{} not found, is this a portable ES-DE folder?", bundled.display());
     }
     let mut systems = parse(&read_text(&bundled)?)?;
-    let custom = es_root.join(r"ES-DE\custom_systems\es_systems.xml");
+    let custom = es_root.join(CUSTOM_REL);
     if custom.is_file() {
         for c in parse(&read_text(&custom)?)? {
             match systems.iter_mut().find(|s| s.name == c.name) {

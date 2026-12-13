@@ -25,6 +25,7 @@ use eframe::egui::{self, Color32, RichText};
 use crate::config::{self, Config};
 use crate::deploy;
 use crate::drives::{self, DriveInfo};
+use crate::extras::{self, DriveEmu};
 use crate::fsutil::human_bytes;
 use crate::games::{self, GameList};
 use crate::gauge::{self, TankReading, TankTextures, ACCENT};
@@ -68,6 +69,7 @@ enum SettingsTab {
     Deploy,
     Updates,
     Sources,
+    About,
 }
 
 /// Messages from scan / analyze worker threads.
@@ -180,6 +182,11 @@ pub struct App {
     /// and machine name), and the destination text that was checked.
     export_merge: Option<(Roots, String)>,
     export_merge_for: String,
+    /// Run from a drive: the ES-DE folder on it, which Update programs starts with.
+    drive_es: Option<PathBuf>,
+    /// Export: what the destination drive has of this machine's `Emulators` folder.
+    /// Empty without a destination.
+    drive_emus: BTreeMap<String, DriveEmu>,
     /// Export: other machines that added ROMs to the destination drive.
     export_contributors: Vec<String>,
     // update
@@ -263,6 +270,8 @@ impl App {
             play_remove_added: false,
             export_merge: None,
             export_merge_for: String::new(),
+            drive_es: None,
+            drive_emus: BTreeMap::new(),
             export_contributors: Vec::new(),
             upd_items: Vec::new(),
             upd_root: None,
@@ -318,6 +327,7 @@ impl App {
             app.mode = Mode::Deploy;
             app.pkg_root = dir.display().to_string();
             app.load_package();
+            app.drive_es = app.deploy_cat.as_ref().map(|c| mirror(&dir, &c.roots.es_root)).filter(|p| scan::is_es_root(p));
         } else if let Some(root) = scan::detect_es_root_near_exe().or_else(|| app.cfg.es_root.clone()) {
             app.es_root = root.display().to_string();
             app.start_scan();
@@ -469,6 +479,9 @@ impl App {
 
     fn effective_emus(&self) -> BTreeSet<String> {
         let Some(cat) = self.cat() else { return BTreeSet::new() };
+        if self.mode == Mode::Export && self.export_merge.is_some() {
+            return select::added_emus(&cat, &self.emu_override, &self.drive_emus);
+        }
         select::effective_emus(&cat, &self.sel, &self.emu_override)
     }
 
@@ -636,7 +649,8 @@ impl App {
         }
     }
 
-    /// Export: whether the destination is a direct-play drive another machine set up.
+    /// Export: whether the destination is a direct-play drive another machine set up, and
+    /// which emulators it has.
     pub(super) fn refresh_export_merge(&mut self) {
         let dest = normalize(Path::new(self.dest.trim()));
         self.export_merge_for = self.dest.clone();
@@ -646,12 +660,44 @@ impl App {
             (Some(cat), Some(m)) => play::merge_owner(m, &cat.roots.es_root),
             _ => None,
         };
+        self.drive_emus = match &self.export_cat {
+            Some(cat) if dest.is_absolute() && dest.is_dir() => {
+                let es = self.export_merge.as_ref().map_or(&cat.roots.es_root, |(r, _)| &r.es_root);
+                extras::drive_state(cat, &mirror(&dest, es), &m.map(|m| m.adding).unwrap_or_default())
+            }
+            _ => BTreeMap::new(),
+        };
+    }
+
+    /// Export: makes the ES-DE on the destination drive know an emulator that is there.
+    fn register_on_drive(&mut self, id: &str) {
+        let (Some(cat), dest) = (self.export_cat.clone(), normalize(Path::new(self.dest.trim()))) else { return };
+        let res = manifest::load(&dest).and_then(|m| {
+            let mut m = m.ok_or_else(|| anyhow::anyhow!("there is no EMU Assistant export on the drive"))?;
+            let lines = extras::register(&dest, &mut m, &cat, &[id.to_string()].into());
+            manifest::save(&dest, &m)?;
+            Ok(lines)
+        });
+        match res {
+            Ok(lines) => {
+                for l in lines {
+                    self.log(l);
+                }
+                self.refresh_export_merge();
+                let done = self.drive_emus.get(id).is_some_and(|e| !e.register);
+                self.status = if done { format!("{} is registered with the drive's ES-DE", emu_name(id)) } else { format!("{}: see the log", emu_name(id)) };
+            }
+            Err(e) => self.status = format!("Could not register {}: {e:#}", emu_name(id)),
+        }
     }
 
     fn start_plan(&mut self) {
         let Some(cat) = self.cat() else { return };
         if self.mode == Mode::Export {
             self.refresh_export_merge();
+            // what the drive has decides which emulators go along
+            self.sel.emulators = self.effective_emus();
+            self.cur_fp = self.fingerprint();
         }
         let merge = self.mode == Mode::Export && self.export_merge.is_some();
         let mapper = match self.mapper() {

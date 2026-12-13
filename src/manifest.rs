@@ -71,6 +71,9 @@ pub struct Manifest {
     /// Other machines that added ROMs to this drive: machine name -> last time (unix).
     #[serde(default)]
     pub contributors: BTreeMap<String, u64>,
+    /// Emulators another machine started to add and that aren't complete yet.
+    #[serde(default)]
+    pub adding: BTreeSet<String>,
 }
 
 pub fn path(root: &Path) -> PathBuf {
@@ -125,9 +128,9 @@ fn now() -> u64 {
 /// from the same ES-DE folder), so repeated exports of different systems accumulate.
 /// With a `profile`, the selection is recorded under that name too.
 pub fn for_export(existing: Option<Manifest>, cat: &Catalog, sel: &Selection, profile: Option<&str>) -> Manifest {
-    let (mut base, mut profiles, play, contributors) = match existing {
-        Some(m) if eq_ci(&m.catalog.roots.es_root, &cat.roots.es_root) => (m.catalog, m.profiles, m.play, m.contributors),
-        _ => (Catalog::default(), BTreeMap::new(), None, BTreeMap::new()),
+    let (mut base, mut profiles, play, contributors, adding) = match existing {
+        Some(m) if eq_ci(&m.catalog.roots.es_root, &cat.roots.es_root) => (m.catalog, m.profiles, m.play, m.contributors, m.adding),
+        _ => (Catalog::default(), BTreeMap::new(), None, BTreeMap::new(), BTreeSet::new()),
     };
     if let Some(name) = profile {
         profiles.insert(name.to_string(), sel.clone());
@@ -177,6 +180,7 @@ pub fn for_export(existing: Option<Manifest>, cat: &Catalog, sel: &Selection, pr
         profiles,
         play,
         contributors,
+        adding,
     }
 }
 
@@ -279,7 +283,7 @@ mod tests {
         assert_eq!((back.catalog.systems.len(), back.profiles.len()), (2, 2));
         // a manifest written before profiles still reads
         let mut old: serde_json::Value = serde_json::to_value(&back).unwrap();
-        for field in ["profiles", "play", "contributors"] {
+        for field in ["profiles", "play", "contributors", "adding"] {
             old.as_object_mut().unwrap().remove(field);
         }
         let old = serde_json::from_value::<Manifest>(old).unwrap();

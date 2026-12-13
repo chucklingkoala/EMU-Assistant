@@ -86,7 +86,7 @@ pub struct Catalog {
     #[serde(default)]
     pub warnings: Vec<String>,
     /// Folders in the ES-DE folder's `Emulators` that no find rule leads to: ES-DE can't
-    /// start what is in them, so they are neither copied nor updated.
+    /// start what is in them, and they are only copied when ticked.
     #[serde(default)]
     pub unused_emulators: Vec<PathBuf>,
 }
@@ -241,7 +241,23 @@ fn scan_with(es_root: &Path, workers: usize, cancel: &AtomicBool, status: &mut d
     if cancel.load(Ordering::Relaxed) {
         bail!("cancelled");
     }
-    let emulators: BTreeMap<String, EmuEntry> = ids.into_iter().zip(emus).filter_map(|(id, e)| Some((id, e?))).collect();
+    let mut emulators: BTreeMap<String, EmuEntry> = ids.into_iter().zip(emus).filter_map(|(id, e)| Some((id, e?))).collect();
+
+    // and the rest of the Emulators folder, which the user can add by hand
+    let others = other_emulators(&es_root, &emulators)?;
+    let entries = par_map(&others, workers, cancel, status, |(id, found, ruled), status| {
+        status(format!("Measuring emulator {id}…"));
+        let mut e = entry_for(id, found, &es_root);
+        e.auto = false;
+        if !ruled {
+            e.note = Some("ES-DE has no find rule for it".into());
+        }
+        e
+    });
+    if cancel.load(Ordering::Relaxed) {
+        bail!("cancelled");
+    }
+    emulators.extend(entries.into_iter().flatten().map(|e| (e.id.clone(), e)));
 
     status("Measuring ES-DE folders…".into());
     // EMUAssistant\ holds update backups, which stay on this machine
@@ -299,6 +315,27 @@ fn scan_with(es_root: &Path, workers: usize, cancel: &AtomicBool, status: &mut d
     })
 }
 
+/// Emulators in `<ES-DE>\Emulators` that none of the systems with games uses: (id, where,
+/// whether a find rule leads there).
+fn other_emulators(es_root: &Path, known: &BTreeMap<String, EmuEntry>) -> Result<Vec<(String, find_rules::Found, bool)>> {
+    let folder = es_root.join("Emulators");
+    let unruled = unused_emulator_folders(es_root, &find_rules::load(es_root)?);
+    Ok(crate::update::installed_programs(es_root)?
+        .into_iter()
+        .filter(|p| is_under(&p.dir, &folder) && !eq_ci(&p.dir, &folder))
+        .filter(|p| !known.values().filter_map(|e| e.dir.as_ref()).any(|d| is_under(&p.dir, d) || is_under(d, &p.dir)))
+        .map(|p| {
+            // e.g. a rule DOLPHIN that finds nothing, next to a folder "dolphin" it doesn't cover
+            let id = match known.contains_key(&p.id) {
+                true => format!("{} ({})", p.id, p.dir.file_name().unwrap_or_default().to_string_lossy()),
+                false => p.id,
+            };
+            let ruled = !unruled.iter().any(|d| is_under(&p.dir, d));
+            (id, find_rules::Found { exe: p.exe, dir: p.dir, via: "folder".into() }, ruled)
+        })
+        .collect())
+}
+
 /// Folders directly in `<ES-DE>\Emulators` that no find rule (bundled or custom) resolves
 /// into. ES-DE never starts an emulator from such a folder.
 pub fn unused_emulator_folders(es_root: &Path, rules: &find_rules::Rules) -> Vec<PathBuf> {
@@ -351,8 +388,21 @@ fn make_emu(id: &str, rules: &find_rules::Rules, es_root: &Path) -> EmuEntry {
         e.note = Some(if rules.contains_key(id) { "not installed on this machine" } else { "no find rule for this emulator" }.into());
         return e;
     };
-    e.exe = Some(found.exe.clone());
-    e.dir = Some(found.dir.clone());
+    entry_for(id, &found, es_root)
+}
+
+/// The entry of an emulator that was found, measured.
+fn entry_for(id: &str, found: &find_rules::Found, es_root: &Path) -> EmuEntry {
+    let mut e = EmuEntry {
+        id: id.into(),
+        exe: Some(found.exe.clone()),
+        dir: Some(found.dir.clone()),
+        bytes: 0,
+        copyable: false,
+        auto: false,
+        note: None,
+        optional_dirs: Vec::new(),
+    };
     if let Some(reason) = not_copyable_reason(&found.dir, es_root) {
         e.note = Some(reason.into());
         return e;
@@ -470,7 +520,7 @@ pub fn print_catalog(cat: &Catalog, games: bool) {
         );
     }
     if !cat.unused_emulators.is_empty() {
-        println!("\nNot used by ES-DE (no find rule points into these folders, so they are not copied or updated):");
+        println!("\nNot used by ES-DE (no find rule points into these folders, so ES-DE can't start them):");
         for d in &cat.unused_emulators {
             println!("  {}", d.display());
         }

@@ -22,7 +22,7 @@ pub struct Job<'a> {
     pub profile: Option<&'a str>,
     pub verify: bool,
     pub copy_exe: bool,
-    /// Adding this machine's ROMs to a direct-play drive another machine set up
+    /// Adding this machine's ROMs and emulators to a direct-play drive another machine set up
     /// (the plan was made with [`crate::plan::Mapper::Merge`]).
     pub merge: bool,
 }
@@ -38,10 +38,29 @@ pub fn run(job: &Job, cancel: &AtomicBool, tx: &Sender<Event>) -> Report {
         None
     });
     if job.merge {
+        let mut existing = existing;
+        // until it is complete, an emulator being added still counts as missing
+        if let Some(m) = existing.as_mut().filter(|_| !job.sel.emulators.is_empty()) {
+            m.adding.extend(job.sel.emulators.iter().cloned());
+            if let Err(e) = manifest::save(job.dest_root, m) {
+                log(format!("Could not write manifest: {e:#}"));
+            }
+        }
         let report = sync::execute(job.plan, job.verify, cancel, tx);
         match existing {
             Some(owner) => {
                 let mut m = manifest::for_merge(owner, job.dest_root, job.cat, job.sel);
+                if !report.cancelled && report.failed.is_empty() {
+                    for id in &job.sel.emulators {
+                        m.adding.remove(id);
+                        if let Some(e) = job.cat.emulators.get(id) {
+                            crate::extras::record(&mut m, job.cat, e);
+                        }
+                    }
+                    for l in crate::extras::register(job.dest_root, &mut m, job.cat, &job.sel.emulators) {
+                        log(l);
+                    }
+                }
                 for l in crate::play::reapply(job.dest_root, &mut m) {
                     log(l);
                 }
@@ -61,6 +80,11 @@ pub fn run(job: &Job, cancel: &AtomicBool, tx: &Sender<Event>) -> Report {
     // the export may have replaced files direct play had changed
     if m.play.is_some() && !report.cancelled {
         for l in crate::play::reapply(job.dest_root, &mut m) {
+            log(l);
+        }
+    }
+    if !report.cancelled && report.failed.is_empty() {
+        for l in crate::extras::register(job.dest_root, &mut m, job.cat, &job.sel.emulators) {
             log(l);
         }
     }
@@ -121,11 +145,17 @@ pub fn headless(args: &Headless, mut cfg: crate::config::Config, out: &(dyn Fn(S
     let cat = scan::scan(&es_root, &no, &mut |_| {}).map_err(|e| NotStarted(format!("scan failed: {e:#}")))?;
     let mut sel = select::export_selection(&cat, &cfg);
     sel.emulators = select::effective_emus(&cat, &sel, &cfg.emu_override);
-    // a direct-play drive set up by another machine only takes this machine's ROMs
-    let owner = manifest::load(&dest).ok().flatten().and_then(|m| crate::play::merge_owner(&m, &cat.roots.es_root));
+    // a direct-play drive set up by another machine only takes this machine's ROMs, and
+    // ticked emulators it lacks
+    let on_drive = manifest::load(&dest).ok().flatten();
+    let owner = on_drive.as_ref().and_then(|m| crate::play::merge_owner(m, &cat.roots.es_root));
+    if let (Some(m), Some((roots, _))) = (&on_drive, &owner) {
+        let state = crate::extras::drive_state(&cat, &crate::paths::mirror(&dest, &roots.es_root), &m.adding);
+        sel.emulators = select::added_emus(&cat, &cfg.emu_override, &state);
+    }
     let (groups, mapper) = match &owner {
         Some((roots, machine)) => {
-            out(format!("{} is a direct-play drive set up by {machine}: adding this machine's ROMs and media only", dest.display()));
+            out(format!("{} is a direct-play drive set up by {machine}: adding this machine's ROMs, media and ticked emulators it lacks", dest.display()));
             let (g, warnings) = plan::merge_groups(&cat, &sel);
             warnings.into_iter().for_each(|w| out(format!("Warning: {w}")));
             (g, plan::Mapper::merge(&dest, &cat.roots, roots))
@@ -138,7 +168,7 @@ pub fn headless(args: &Headless, mut cfg: crate::config::Config, out: &(dyn Fn(S
     out(format!(
         "Comparing {} systems, {} emulators with {}{}",
         sel.systems.len(),
-        if owner.is_some() { 0 } else { sel.emulators.len() },
+        sel.emulators.len(),
         dest.display(),
         args.profile.as_ref().map(|p| format!(" (profile {p})")).unwrap_or_default()
     ));
@@ -252,6 +282,32 @@ mod tests {
     use crate::config::{Config, Profile};
     use crate::scan::tests::fake_install;
     use std::sync::Mutex;
+
+    #[test]
+    fn exports_a_ticked_emulator_no_console_uses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (es, _) = fake_install(&tmp.path().join("main"));
+        let drive = tmp.path().join("drive");
+        std::fs::create_dir_all(&drive).unwrap();
+        for f in [r"Emulators\eglantine\eglantine.exe", r"Emulators\leftover\leftover.exe"] {
+            std::fs::create_dir_all(es.join(f).parent().unwrap()).unwrap();
+            std::fs::write(es.join(f), f).unwrap();
+        }
+        let cfg = Config {
+            es_root: Some(es.clone()),
+            dest: Some(drive.clone()),
+            copy_exe: Some(false),
+            systems: ["snes".to_string()].into(),
+            emu_override: [("EGLANTINE".to_string(), true)].into(),
+            ..Default::default()
+        };
+        headless(&Headless::default(), cfg, &|_| {}).unwrap();
+        let there = crate::paths::mirror(&drive, &es).join("Emulators");
+        assert!(there.join(r"eglantine\eglantine.exe").is_file());
+        assert!(!there.join("leftover").exists(), "only what is ticked");
+        let m = crate::manifest::load(&drive).unwrap().unwrap();
+        assert!(m.catalog.emulators.contains_key("EGLANTINE") && !m.catalog.emulators.contains_key("LEFTOVER"));
+    }
 
     #[test]
     fn headless_export_copies_the_saved_selection_and_never_deletes() {
