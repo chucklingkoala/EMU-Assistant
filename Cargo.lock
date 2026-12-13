@@ -1077,6 +1077,7 @@ dependencies = [
  "filetime",
  "ico",
  "image",
+ "memchr",
  "quick-xml 0.36.2",
  "rfd",
  "serde",

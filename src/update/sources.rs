@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::http::Http;
-use super::version::version_in;
+use super::version::{parse_ts, version_in};
 use crate::esde::find_rules::wildcard;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -122,16 +122,15 @@ pub fn builtin(id: &str) -> Option<SourceSpec> {
         "PANDA3DS" => SourceSpec::new(GitHub, "wheremyfoodat/Panda3DS", "Windows-SDL.zip"),
         "PCSX2" => SourceSpec::new(GitHub, "PCSX2/pcsx2", "pcsx2-*-windows-x64-Qt.7z"),
         "PPSSPP" => SourceSpec::new(GitHub, "hrydgard/ppsspp", "PPSSPP-*-Windows-x64.zip"),
-        "RPCS3" => SourceSpec::new(GitHub, "RPCS3/rpcs3-binaries-win", "rpcs3-*_win64.7z"),
+        "RPCS3" => SourceSpec::new(GitHub, "RPCS3/rpcs3-binaries-win", "rpcs3-*_win64_msvc.7z"),
         "SAMEBOY" => SourceSpec::new(GitHub, "LIJI32/SameBoy", "sameboy_winsdl_*.zip"),
         "SHADPS4" => SourceSpec::new(GitHub, "shadps4-emu/shadPS4", "shadps4-win64-sdl-*.zip"),
-        "SIMPLE64" => SourceSpec::new(GitHub, "simple64/simple64", "simple64-win64-*.zip"),
         "SNES9X" => SourceSpec::new(GitHub, "snes9xgit/snes9x", "snes9x-*-win32-x64.zip"),
         "STELLA" => SourceSpec::new(GitHub, "stella-emu/stella", "Stella-*-windows.zip"),
         "VBA-M" => SourceSpec::new(GitHub, "visualboyadvance-m/visualboyadvance-m", "visualboyadvance-m-Win-x86_64.zip"),
         "VITA3K" => SourceSpec::new(GitHub, "Vita3K/Vita3K", "windows-latest.zip"),
         "XEMU" => SourceSpec::new(GitHub, "xemu-project/xemu", "xemu-win-x86_64-release.zip"),
-        "XENIA" => SourceSpec::new(GitHub, "xenia-canary/xenia-canary-releases", "xenia_canary_windows.zip"),
+        "XENIA" => SourceSpec::new(GitHub, "xenia-canary/xenia-canary-releases", "xenia_canary_windows*.zip"),
         "YMIR" => SourceSpec::new(GitHub, "StrikerX3/Ymir", "ymir-windows-x86_64-AVX2-*.zip"),
         _ => return None,
     };
@@ -148,6 +147,23 @@ pub struct Release {
     pub asset_url: String,
     /// 0 when the server doesn't say.
     pub size: u64,
+    /// Running build number, where the project counts builds (RPCS3, Vita3K).
+    #[serde(default)]
+    pub build: Option<u64>,
+}
+
+/// The build number of a release: `rpcs3-v0.0.44-20769-33afa21f_win64_msvc.7z` in the file
+/// name, or `Vita3K Build: 4583` in the notes.
+fn build_number(asset: &str, notes: &str) -> Option<u64> {
+    let parts: Vec<&str> = asset.split(['-', '_']).collect();
+    let in_name = parts.windows(2).find_map(|w| {
+        let hash = w[1].len() == 8 && w[1].bytes().all(|c| c.is_ascii_hexdigit()) && w[1].bytes().any(|c| !c.is_ascii_digit());
+        (w[0].len() >= 4 && hash).then(|| w[0].parse().ok()).flatten()
+    });
+    in_name.or_else(|| {
+        let rest = notes.split_once("Vita3K Build:")?.1.trim_start();
+        rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())].parse().ok()
+    })
 }
 
 /// Picks the asset to download: the pattern when given, otherwise the most likely
@@ -204,8 +220,15 @@ pub(super) fn from_release(rel: &Value, pattern: &str) -> Option<Release> {
         .into_iter()
         .find(|d| !d.is_empty())
         .unwrap_or("");
+    let build = build_number(name, s(rel, "body"));
+    let version = release_version(s(rel, "tag_name"), name);
     Some(Release {
-        version: release_version(s(rel, "tag_name"), name),
+        version: match build {
+            Some(b) if version_in(&version).is_some() => format!("{version}-{b}"),
+            Some(b) => format!("build {b}"),
+            None => version,
+        },
+        build,
         published: published.into(),
         asset_name: name.into(),
         asset_url: s(a, "browser_download_url").into(),
@@ -238,29 +261,55 @@ fn github(http: &Http, spec: &SourceSpec) -> Result<Release> {
     // /latest is the newest stable release; it 404s for projects without one, and then
     // the list (rolling builds) is needed. Asking the one that worked last time first
     // saves a request per program, which matters with 60 requests an hour.
-    let latest = || http.get_json(&format!("{api}/latest")).ok().and_then(|rel| from_release(&rel, &spec.asset));
+    // Remembered per file pattern: another pattern can be in other releases.
+    let key = format!("{repo} {}", spec.asset.trim());
+    let newest = std::cell::Cell::new(0i64);
+    let seen = |rel: &Value| newest.set(newest.get().max(parse_ts(s(rel, "published_at")).unwrap_or(0)));
+    let latest = || {
+        let rel = http.get_json(&format!("{api}/latest")).ok()?;
+        seen(&rel);
+        from_release(&rel, &spec.asset)
+    };
     let list = || -> Result<Option<Release>> {
-        let list: Vec<Value> = serde_json::from_value(http.get_json(&format!("{api}?per_page=15"))?)?;
+        let mut list: Vec<Value> = serde_json::from_value(http.get_json(&format!("{api}?per_page=15"))?)?;
+        list.iter().for_each(&seen);
+        // GitHub sorts by commit date, which is the same for every release of some projects
+        list.sort_by_key(|r| std::cmp::Reverse(parse_ts(s(r, "published_at"))));
         Ok(pick_release(&list, &spec.asset))
     };
-    let list_first = http.github_endpoint(repo).as_deref() == Some("list");
+    let list_first = http.github_endpoint(&key).as_deref() == Some("list");
     if !list_first {
         if let Some(r) = latest() {
-            http.set_github_endpoint(repo, "latest");
+            http.set_github_endpoint(&key, "latest");
             return Ok(r);
         }
     }
     if let Some(r) = list()? {
-        http.set_github_endpoint(repo, "list");
+        not_outdated(&r, newest.get(), spec)?;
+        http.set_github_endpoint(&key, "list");
         return Ok(r);
     }
     if list_first {
         if let Some(r) = latest() {
-            http.set_github_endpoint(repo, "latest");
+            http.set_github_endpoint(&key, "latest");
             return Ok(r);
         }
     }
     Err(no_asset(spec))
+}
+
+/// A file that only an old release has, while the project went on, means it was renamed:
+/// offering it would be a downgrade.
+fn not_outdated(r: &Release, newest: i64, spec: &SourceSpec) -> Result<()> {
+    const MAX_BEHIND: i64 = 90 * 86400;
+    match parse_ts(&r.published) {
+        Some(t) if newest > t + MAX_BEHIND => bail!(
+            "the newest releases of {} have no file matching \"{}\"; the project may have renamed it. Adjust the file pattern in Settings > Update sources",
+            spec.describe(),
+            spec.asset
+        ),
+        _ => Ok(()),
+    }
 }
 
 fn gitea(http: &Http, spec: &SourceSpec) -> Result<Release> {
@@ -287,7 +336,7 @@ fn gitlab(http: &Http, spec: &SourceSpec) -> Result<Release> {
             published: s(rel, "released_at").into(),
             asset_name: name.into(),
             asset_url: url.into(),
-            size: 0,
+            ..Default::default()
         });
     }
     Err(no_asset(spec))
@@ -303,7 +352,7 @@ fn buildbot(http: &Http) -> Result<Release> {
         .context("no versions listed on buildbot.libretro.com/stable")?;
     let url = format!("{BUILDBOT}/stable/{version}/windows/x86_64/RetroArch.7z");
     let head = http.head(&url)?;
-    Ok(Release { version, published: head.last_modified, asset_name: "RetroArch.7z".into(), asset_url: url, size: head.size })
+    Ok(Release { version, published: head.last_modified, asset_name: "RetroArch.7z".into(), asset_url: url, size: head.size, build: None })
 }
 
 /// Version folders in the buildbot's `stable/` listing.
@@ -326,12 +375,38 @@ fn direct(http: &Http, spec: &SourceSpec) -> Result<Release> {
     let name = url.rsplit('/').next().unwrap_or(url).split('?').next().unwrap_or_default().to_string();
     // a fixed link has no version; its date identifies the build
     let version = version_in(&name).unwrap_or_else(|| head.last_modified.clone());
-    Ok(Release { version, published: head.last_modified, asset_name: name, asset_url: url.into(), size: head.size })
+    Ok(Release { version, published: head.last_modified, asset_name: name, asset_url: url.into(), size: head.size, build: None })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_build_numbers() {
+        assert_eq!(build_number("rpcs3-v0.0.44-20769-33afa21f_win64_msvc.7z", ""), Some(20769));
+        assert_eq!(build_number("windows-latest.zip", "Corresponding commit: 8ce5\nVita3K Build: 4583\n"), Some(4583));
+        for name in ["pcsx2-v2.8.2-windows-x64-Qt.7z", "Gearboy-3.8.23-desktop-windows-x64.zip", "dosbox-x-vsbuild-win64-2026.12.01-portable.zip", "Eden-Windows-v0.2.1-amd64-msvc-standard.zip"] {
+            assert_eq!(build_number(name, "Build: 12"), None, "{name}");
+        }
+        let rel = |tag: &str, file: &str, body: &str| serde_json::json!({"tag_name": tag, "body": body, "published_at": "2026-12-10T13:38:40Z", "assets": [{"name": file}]});
+        let r = from_release(&rel("build-33afa21f", "rpcs3-v0.0.44-20769-33afa21f_win64_msvc.7z", ""), &builtin("RPCS3").unwrap().asset).unwrap();
+        assert_eq!((r.version.as_str(), r.build), ("0.0.44-20769", Some(20769)));
+        let r = from_release(&rel("continuous", "windows-latest.zip", "Vita3K Build: 4583"), "windows-latest.zip").unwrap();
+        assert_eq!(r.version, "build 4583");
+        assert!(wildcard(&builtin("XENIA").unwrap().asset, "xenia_canary_windows_.zip"));
+    }
+
+    #[test]
+    fn a_renamed_file_is_not_an_old_release() {
+        let spec = SourceSpec::new(Kind::GitHub, "a/b", "old_name.zip");
+        let r = |d: &str| Release { published: d.into(), ..Default::default() };
+        let newest = parse_ts("2026-12-10T00:00:00Z").unwrap();
+        let e = not_outdated(&r("2021-09-24T00:00:00Z"), newest, &spec).unwrap_err().to_string();
+        assert!(e.contains("old_name.zip") && e.contains("renamed"), "{e}");
+        assert!(not_outdated(&r("2026-11-20T00:00:00Z"), newest, &spec).is_ok(), "a release without a Windows file in between");
+        assert!(not_outdated(&r(""), newest, &spec).is_ok());
+    }
 
     #[test]
     fn links_to_the_releases_page() {
@@ -385,7 +460,7 @@ mod tests {
         assert_eq!(pick_release(&rolling, "windows-latest.zip").unwrap().version, "continuous");
         // RPCS3 tags are commit hashes; the version comes from the file name
         let rpcs3 = vec![rel("build-fff0c96b", false, "rpcs3-v0.0.18-12817-fff0c96b_win64.7z")];
-        assert_eq!(pick_release(&rpcs3, "rpcs3-*_win64.7z").unwrap().version, "0.0.18");
+        assert_eq!(pick_release(&rpcs3, "rpcs3-*_win64.7z").unwrap().version, "0.0.18-12817");
     }
 
     #[test]

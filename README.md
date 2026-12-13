@@ -231,7 +231,8 @@ If the drive's own machine later exports with *Delete files missing from source*
 
 1. Open the **Update programs** tab. It lists ES-DE, every emulator that ES-DE's find rules locate on this machine, and the emulators in the `Emulators` folder that ES-DE has no rule for. Emulators that aren't installed don't appear and are never checked. Started from an export drive, it opens on the drive's own ES-DE folder, so you can update the emulators on the drive.
 2. Press **Check for updates**. For each program you'll see the installed version, the latest release and the download size.
-   - *version unknown*: the program doesn't record its version. EMU Assistant compares build dates to say whether it is probably current. After one update through EMU Assistant the version is known.
+   - The installed version is read from the exe's properties. Eden, Eglantine, RPCS3, Xenia and RetroArch leave those empty; for them it is read from inside the exe (RPCS3 and Vita3K are compared by build number). An emulator that updated itself since is noticed.
+   - *version unknown*: the program doesn't say its version anywhere EMU Assistant can read it. Build dates are compared to say whether it is probably current. After one update through EMU Assistant the version is known.
    - Programs under `Program Files` were installed with an installer and aren't listed; they're left to their own updater. Launchers such as Steam aren't listed either.
 3. **Tick the programs to update.** Nothing is ticked for you. *Tick all with updates* ticks only the programs with a known newer version. For RetroArch, cores that have newer builds are updated along with it.
 4. Press **Update selected**. For each program EMU Assistant downloads the release, unpacks it, saves every file it is about to replace in a backup zip, then installs. If anything goes wrong mid-way, the backup is put back automatically.
@@ -250,7 +251,7 @@ Update on your main machine, then export: the new versions travel to the drive a
 |---|---|
 | ES-DE | ES-DE's own server, git.es-de.org (portable zip) |
 | RetroArch | stable builds from buildbot.libretro.com; cores from its nightly builds, like RetroArch's online updater |
-| ares, Azahar, Cemu, DOSBox-Staging, DOSBox-X, DuckStation, Eglantine, Flycast, Gearboy, jgenesis, melonDS, Mesen, mGBA, NooDS, Panda3DS, PCSX2, PPSSPP, RPCS3, SameBoy, shadPS4, simple64, Snes9x, Stella, VBA-M, Vita3K, xemu, Xenia Canary, Ymir | the project's GitHub releases |
+| ares, Azahar, Cemu, DOSBox-Staging, DOSBox-X, DuckStation, Eglantine, Flycast, Gearboy, jgenesis, melonDS, Mesen, mGBA, NooDS, Panda3DS, PCSX2, PPSSPP, RPCS3, SameBoy, shadPS4, Snes9x, Stella, VBA-M, Vita3K, xemu, Xenia Canary, Ymir | the project's GitHub releases |
 | Eden | Eden's releases at git.eden-emu.dev |
 
 <img src="docs/images/settings.png" alt="Settings, Update sources tab" width="900">

@@ -26,7 +26,7 @@ use crate::sync::{self, Event, Progress, Report};
 use archive::{BackupKind, BackupMeta, SavedFile};
 use http::Http;
 use sources::{Release, SourceSpec, BUILDBOT};
-use version::{cmp_numeric, now_unix, parse_ts, pe_version, read_marker, short_version, Marker};
+use version::{cmp_numeric, embedded_build, now_unix, parse_ts, pe_version, read_marker, short_version, Marker};
 
 /// Program id used for ES-DE itself.
 pub const ESDE_ID: &str = "ES-DE";
@@ -181,9 +181,37 @@ fn exe_unix(exe: &Path) -> Option<i64> {
     fs::metadata(exe).ok().map(|m| FileTime::from_last_modification_time(&m).unix_seconds())
 }
 
+/// What the last update through EMU Assistant installed, unless the program was replaced
+/// since: some emulators update themselves.
+fn marker(p: &Program) -> Option<Marker> {
+    let m = read_marker(&p.dir)?;
+    let size = fs::metadata(&p.exe).map(|f| f.len()).unwrap_or(0);
+    if m.exe_size != 0 && size != 0 && m.exe_size != size {
+        return None;
+    }
+    // markers of earlier versions have no size; the exe may tell
+    if m.exe_size == 0 {
+        if let Some(b) = embedded_build(&p.id, &p.exe) {
+            let same_build = b.number.is_some_and(|n| m.asset.contains(&format!("-{n}-")));
+            if !same_build && b.cmp_release(&m.version, None, None) != Some(std::cmp::Ordering::Equal) {
+                return None;
+            }
+        }
+    }
+    Some(m)
+}
+
 fn installed_text(p: &Program) -> String {
-    if let Some(m) = read_marker(&p.dir) {
+    if let Some(m) = marker(p) {
         return m.version;
+    }
+    if let Some(b) = embedded_build(&p.id, &p.exe) {
+        let v = b.version.strip_prefix('v').filter(|v| v.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(&b.version).to_string();
+        // a commit says nothing to a reader; its date does
+        return match b.built_unix {
+            Some(t) if !v.contains('.') && !v.contains('-') => format!("{v} ({})", version::date_text(t)),
+            _ => v,
+        };
     }
     if let Some(v) = pe_version(&p.exe) {
         return short_version(&v);
@@ -208,6 +236,12 @@ pub fn no_source_reason(dir: &Path) -> String {
 
 /// The list before any network check: installed versions and the programs that can't be updated.
 pub fn local_items(programs: Vec<Program>, overrides: &BTreeMap<String, SourceSpec>) -> Vec<UpdateItem> {
+    // reading a version out of an exe takes a moment on a slow drive: all at once
+    std::thread::scope(|s| {
+        for p in &programs {
+            s.spawn(|| embedded_build(&p.id, &p.exe));
+        }
+    });
     programs
         .into_iter()
         .map(|p| {
@@ -234,14 +268,31 @@ pub fn local_items(programs: Vec<Program>, overrides: &BTreeMap<String, SourceSp
 
 /// Compares the installed program with a release.
 pub fn compute_status(p: &Program, rel: &Release) -> Status {
-    if let Some(m) = read_marker(&p.dir) {
+    if let Some(m) = marker(p) {
         let same = m.version == rel.version && m.asset == rel.asset_name;
         // rolling builds keep their tag; a newer upload means a new build
         let rebuilt = matches!((parse_ts(&rel.published), parse_ts(&m.published)), (Some(r), Some(l)) if r > l + 60);
         return if same && !rebuilt { Status::UpToDate } else { Status::Available };
     }
-    if let Some(o) = pe_version(&p.exe).and_then(|pe| cmp_numeric(&pe, &rel.version)) {
-        return if o.is_lt() { Status::Available } else { Status::UpToDate };
+    let known = |o: std::cmp::Ordering| if o.is_lt() { Status::Available } else { Status::UpToDate };
+    if let Some(b) = embedded_build(&p.id, &p.exe) {
+        // the update source has Xenia Canary, which is a different program from Xenia's own builds
+        if let Some(br) = b.branch.as_deref().filter(|br| p.id.starts_with("XENIA") && !br.contains("canary")) {
+            return Status::Unknown(format!("this is Xenia ({br}); the source has Xenia Canary"));
+        }
+        if let Some(o) = b.cmp_release(&rel.version, rel.build, parse_ts(&rel.published)) {
+            return known(o);
+        }
+    }
+    if let Some(pe) = pe_version(&p.exe) {
+        // Vita3K: the release has no version, only the build number that ends the exe's
+        let number = pe.rsplit('.').next().and_then(|n| n.parse::<u64>().ok());
+        if let (Some(a), Some(b)) = (number, rel.build) {
+            return known(a.cmp(&b));
+        }
+        if let Some(o) = cmp_numeric(&pe, &rel.version) {
+            return known(o);
+        }
     }
     let local = exe_unix(&p.exe);
     let hint = match (local, parse_ts(&rel.published)) {
@@ -808,6 +859,7 @@ fn write_marker_for(item: &UpdateItem, main: Option<&Release>) -> Result<()> {
             asset: rel.asset_name.clone(),
             published: rel.published.clone(),
             installed_unix: now_unix(),
+            exe_size: fs::metadata(&item.program.exe).map(|m| m.len()).unwrap_or(0),
         },
     )
 }
@@ -1145,6 +1197,34 @@ mod tests {
         assert_eq!(fs::read(dir.join("emu-x64.exe")).unwrap(), b"exe");
         assert!(dir.join(r"data\a.bin").is_file());
         assert_eq!(read_marker(&dir).unwrap().version, "1.0");
+    }
+
+    #[test]
+    fn knows_versions_without_properties_and_after_a_self_update() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("eglantine.exe");
+        let write = |tag: &str, date: &str| fs::write(&exe, format!("MZ\0{tag}\0Eglantine\0{date}\0")).unwrap();
+        let p = Program { id: "EGLANTINE".into(), dir: tmp.path().into(), exe: exe.clone() };
+        let rel = Release { version: "1.0.1".into(), published: "2026-12-11T13:54:10Z".into(), asset_name: "eglantine-windows-x86_64.zip".into(), ..Default::default() };
+        write("daily-20261206", "2026-12-06T15:54:18Z");
+        assert_eq!((installed_text(&p).as_str(), compute_status(&p, &rel)), ("daily-20261206", Status::Available));
+
+        // updated here
+        write("v1.0.1", "2026-12-11T13:31:50Z");
+        let m = Marker { version: "1.0.1".into(), asset: rel.asset_name.clone(), published: rel.published.clone(), exe_size: fs::metadata(&exe).unwrap().len(), ..Default::default() };
+        version::write_marker(&p.dir, &m).unwrap();
+        assert_eq!((installed_text(&p).as_str(), compute_status(&p, &rel)), ("1.0.1", Status::UpToDate));
+        // then by its own updater, also next to a marker without the exe's size
+        write("daily-20261213", "2026-12-13T03:00:00Z");
+        assert_eq!((installed_text(&p).as_str(), compute_status(&p, &rel)), ("daily-20261213", Status::UpToDate));
+        version::write_marker(&p.dir, &Marker { exe_size: 0, ..m }).unwrap();
+        assert_eq!(installed_text(&p), "daily-20261213");
+
+        let x = tmp.path().join("xenia.exe");
+        fs::write(&x, b"MZ\0(master@95a5c3ee2 on Feb 18 2026)\0").unwrap();
+        let xenia = Program { id: "XENIA".into(), dir: tmp.path().join("none"), exe: x };
+        assert_eq!(installed_text(&xenia), "95a5c3ee2 (2026-02-18)");
+        assert!(matches!(compute_status(&xenia, &rel), Status::Unknown(s) if s.contains("Canary")));
     }
 
     #[test]

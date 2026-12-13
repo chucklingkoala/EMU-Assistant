@@ -18,6 +18,9 @@ pub struct Marker {
     pub asset: String,
     pub published: String,
     pub installed_unix: i64,
+    /// Size of the program's exe after installing; another size means something else has
+    /// updated the program since. 0: not recorded.
+    pub exe_size: u64,
 }
 
 pub fn read_marker(dir: &Path) -> Option<Marker> {
@@ -103,6 +106,159 @@ pub fn pe_version(_: &Path) -> Option<String> {
     None
 }
 
+/// What a program says about its own build, for ones that leave the exe's version
+/// properties empty but show a version in their window title or log.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Build {
+    /// `v1.0.1`, `daily-20261206`, `0.0.43-20237`, or a commit.
+    pub version: String,
+    /// Running build number, where the project counts builds.
+    pub number: Option<u64>,
+    pub built_unix: Option<i64>,
+    /// The branch it was built from, when it says so.
+    pub branch: Option<String>,
+}
+
+/// The text between zero bytes that ends just before `at`.
+fn text_before(b: &[u8], at: usize) -> &[u8] {
+    let end = b[..at].iter().rposition(|&c| c != 0).map_or(0, |i| i + 1);
+    let start = b[..end].iter().rposition(|&c| c == 0).map_or(0, |i| i + 1);
+    &b[start..end]
+}
+
+fn is_hex(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+/// `20261206` from `daily-20261206`.
+fn daily_number(s: &str) -> Option<u64> {
+    let d = s.strip_prefix("daily-").or_else(|| s.strip_prefix("nightly-"))?;
+    (d.len() == 8).then(|| d.parse().ok()).flatten()
+}
+
+/// yuzu's descendants keep the build time (`2026-12-06T15:54:18Z`) next to the release tag.
+fn build_yuzu(b: &[u8]) -> Option<Build> {
+    for end in memchr::memmem::find_iter(b, b"Z\0") {
+        let Some(date) = end.checked_sub(19).map(|s| &b[s..end]) else { continue };
+        let shape = date.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b'T',
+            13 | 16 => *c == b':',
+            _ => c.is_ascii_digit(),
+        });
+        if !shape {
+            continue;
+        }
+        let is_tag = |t: &&str| {
+            let digits = t.strip_prefix('v').unwrap_or(t);
+            daily_number(t).is_some() || version_in(t).is_some_and(|v| digits.starts_with(&v))
+        };
+        // the closest one: versions of libraries lie further away
+        let texts = |b: &'_ [u8]| b.split(|&c| c == 0).filter_map(|t| std::str::from_utf8(t).ok()).map(String::from).collect::<Vec<_>>();
+        let before = texts(&b[(end - 19).saturating_sub(160)..end - 19]);
+        let after = texts(&b[end..(end + 160).min(b.len())]);
+        let tag = before.iter().rev().map(String::as_str).find(is_tag).or_else(|| after.iter().map(String::as_str).find(is_tag));
+        if let Some(tag) = tag {
+            let built = std::str::from_utf8(date).ok().and_then(parse_ts);
+            return Some(Build { version: tag.to_string(), built_unix: built, ..Default::default() });
+        }
+    }
+    None
+}
+
+/// RPCS3 holds `20237-55a3aff3` after its repository and branch; the version in front of it
+/// (`0.0.43`) is only in the log of its last start.
+fn build_rpcs3(b: &[u8], dir: &Path) -> Option<Build> {
+    // links to the project hold the same text, so every place is looked at
+    let (branch, number) = memchr::memmem::find_iter(b, b"RPCS3/rpcs3/").find_map(|at| {
+        let mut texts = b[at..(at + 200).min(b.len())].split(|&c| c == 0).filter(|t| !t.is_empty()).filter_map(|t| std::str::from_utf8(t).ok());
+        let branch = texts.next()?.rsplit('/').next()?.to_string();
+        let build = |t: &str| t.split_once('-').filter(|(n, h)| n.len() >= 4 && n.bytes().all(|c| c.is_ascii_digit()) && h.len() == 8 && is_hex(h)).map(|(n, _)| n.to_string());
+        Some((branch, texts.find_map(build)?))
+    })?;
+    let from_log = [r"log\RPCS3.log", "RPCS3.log"].iter().find_map(|f| {
+        use std::io::Read;
+        let mut head = Vec::new();
+        std::fs::File::open(dir.join(f)).ok()?.take(300).read_to_end(&mut head).ok()?;
+        let head = String::from_utf8_lossy(&head).into_owned();
+        let v = head.split_whitespace().find(|w| w.contains(&format!("-{number}-")))?;
+        Some(format!("{}-{number}", version_in(v)?))
+    });
+    Some(Build { version: from_log.unwrap_or_else(|| format!("build {number}")), number: number.parse().ok(), built_unix: None, branch: Some(branch) })
+}
+
+/// Xenia: `(canary_experimental@95a5c3ee2 on Feb 18 2026)`.
+fn build_xenia(b: &[u8]) -> Option<Build> {
+    memchr::memchr_iter(b'@', b).find_map(|at| {
+        let rest = std::str::from_utf8(b[at + 1..(at + 40).min(b.len())].split(|&c| c == 0 || c == b')').next()?).ok()?;
+        let (hash, date) = rest.split_once(" on ")?;
+        if hash.len() < 7 || !is_hex(hash) {
+            return None;
+        }
+        let start = b[..at].iter().rposition(|c| !(c.is_ascii_alphanumeric() || b"_-./".contains(c))).map_or(0, |i| i + 1);
+        let branch = std::str::from_utf8(&b[start..at]).ok().filter(|s| !s.is_empty())?;
+        Some(Build { version: hash.into(), number: None, built_unix: Some(parse_ts(&format!("on {date}"))?), branch: Some(branch.into()) })
+    })
+}
+
+/// RetroArch: its version right before the `Version: %s` text.
+fn build_retroarch(b: &[u8]) -> Option<Build> {
+    memchr::memmem::find_iter(b, b"Version: %s").find_map(|at| {
+        let v = std::str::from_utf8(text_before(b, at)).ok()?;
+        (version_in(v).as_deref() == Some(v)).then(|| Build { version: v.into(), ..Default::default() })
+    })
+}
+
+/// Reads [`Build`] from the exe of a program known to hold it. The exe is read once and
+/// the answer kept until the file changes.
+pub fn embedded_build(id: &str, exe: &Path) -> Option<Build> {
+    type Key = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
+    static SEEN: std::sync::Mutex<std::collections::BTreeMap<Key, Option<Build>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let base = id.split('-').next().unwrap_or(id);
+    let known = ["EDEN", "EGLANTINE", "CITRON", "SUDACHI", "TORZU", "YUZU", "RPCS3", "XENIA", "RETROARCH"];
+    if !known.contains(&base) {
+        return None;
+    }
+    let meta = std::fs::metadata(exe).ok()?;
+    let key = (exe.to_path_buf(), meta.len(), meta.modified().ok());
+    if let Some(b) = SEEN.lock().unwrap().get(&key) {
+        return b.clone();
+    }
+    let bytes = std::fs::read(exe).ok()?;
+    let build = match base {
+        "RPCS3" => build_rpcs3(&bytes, exe.parent()?),
+        "XENIA" => build_xenia(&bytes),
+        "RETROARCH" => build_retroarch(&bytes),
+        _ => build_yuzu(&bytes),
+    };
+    SEEN.lock().unwrap().insert(key, build.clone());
+    build
+}
+
+impl Build {
+    /// How this build compares with a release: its version, build number (if any) and date.
+    /// `None` when that can't be told.
+    pub fn cmp_release(&self, version: &str, number: Option<u64>, published: Option<i64>) -> Option<Ordering> {
+        if let (Some(a), Some(b)) = (self.number, number) {
+            return Some(a.cmp(&b));
+        }
+        if let (Some(a), Some(b)) = (daily_number(&self.version), daily_number(version)) {
+            return Some(a.cmp(&b));
+        }
+        let hashes = self.version.len().min(version.len()) >= 7 && is_hex(&self.version) && is_hex(version);
+        if self.version == version || (hashes && (self.version.starts_with(version) || version.starts_with(&self.version))) {
+            return Some(Ordering::Equal);
+        }
+        if let Some(o) = cmp_numeric(&self.version, version) {
+            return Some(o);
+        }
+        // a daily against a stable release, or two commits: the newer one was made later.
+        // Publishing takes a few hours after the build.
+        let (built, published) = (self.built_unix?, published?);
+        Some(if published > built + 6 * 3600 { Ordering::Less } else { Ordering::Greater })
+    }
+}
+
 /// Shortens `3.5.0.0` to `3.5.0` for display.
 pub fn short_version(v: &str) -> String {
     let mut parts: Vec<&str> = v.split('.').collect();
@@ -170,6 +326,61 @@ pub fn date_text(unix: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Texts as they lie in an exe, between other bytes and zero bytes.
+    fn exe(texts: &[&str]) -> Vec<u8> {
+        let mut b = b"\x90\x01MZ\0\x001.3.2\0v7.40.1\0".to_vec();
+        for t in texts {
+            b.extend_from_slice(t.as_bytes());
+            b.extend_from_slice(b"\0\0");
+        }
+        b.extend_from_slice(b"\xff\xfe9.9.9\0");
+        b
+    }
+
+    #[test]
+    fn reads_builds_from_exes_without_version_properties() {
+        // as in Eglantine's daily and stable builds and in Eden
+        let daily = build_yuzu(&exe(&["19db03273aff023541d1506ee76680955f5adbfa", "daily-20261206", "19db03273a-daily-20261206", "Eglantine Nightly", "2026-12-06T15:54:18Z", "MSVC 19.52.37029.0"])).unwrap();
+        assert_eq!((daily.version.as_str(), daily.built_unix), ("daily-20261206", parse_ts("2026-12-06T15:54:18Z")));
+        let stable = build_yuzu(&exe(&["58c1e20ee5", "v0.2.1", "Eden", "2026-06-01T19:09:41Z", "Clang 22.1.4"])).unwrap();
+        assert_eq!(stable.version, "v0.2.1");
+        assert_eq!(build_yuzu(&exe(&["no date here", "v1.2.3"])), None);
+
+        let x = build_xenia(&exe(&["me@example.com", "Xenia  (master@95a5c3ee2 on Feb 18 2026)"])).unwrap();
+        assert_eq!((x.version.as_str(), x.branch.as_deref(), x.built_unix), ("95a5c3ee2", Some("master"), parse_ts("2026-02-18")));
+        assert_eq!(build_retroarch(&exe(&["%s - %s", "1.22.2", "Version: %s"])).unwrap().version, "1.22.2");
+        assert_eq!(build_retroarch(&exe(&["1.2.8", "zlib"])), None);
+
+        // RPCS3's full version is in its log, when that is from the same build
+        let tmp = tempfile::tempdir().unwrap();
+        let b = exe(&["https://github.com/RPCS3/rpcs3/wiki", &"x".repeat(300), "RPCS3/rpcs3/master", "20237-55a3aff3", "HEAD"]);
+        assert_eq!(build_rpcs3(&b, tmp.path()).unwrap().version, "build 20237");
+        std::fs::create_dir_all(tmp.path().join("log")).unwrap();
+        std::fs::write(tmp.path().join(r"log\RPCS3.log"), "\u{feff}RPCS3 v0.0.43-20237-55a3aff3 Alpha | master\n").unwrap();
+        let r = build_rpcs3(&b, tmp.path()).unwrap();
+        assert_eq!((r.version.as_str(), r.number), ("0.0.43-20237", Some(20237)));
+        std::fs::write(tmp.path().join(r"log\RPCS3.log"), "RPCS3 v0.0.42-20034-11111111 Alpha\n").unwrap();
+        assert_eq!(build_rpcs3(&b, tmp.path()).unwrap().version, "build 20237", "the log is from an older build");
+    }
+
+    #[test]
+    fn compares_builds_with_releases() {
+        use Ordering::*;
+        let b = |v: &str, n, d: &str| Build { version: v.into(), number: n, built_unix: parse_ts(d), branch: None };
+        let at = |d: &str| parse_ts(d);
+        assert_eq!(b("v1.0.1", None, "").cmp_release("1.0.1", None, None), Some(Equal));
+        assert_eq!(b("v0.2.1", None, "").cmp_release("0.3", None, None), Some(Less));
+        assert_eq!(b("daily-20261206", None, "").cmp_release("daily-20261213", None, None), Some(Less));
+        // daily against stable: by date
+        assert_eq!(b("daily-20261206", None, "2026-12-06T15:54:18Z").cmp_release("1.0.1", None, at("2026-12-11T13:54:10Z")), Some(Less));
+        assert_eq!(b("daily-20261213", None, "2026-12-13T03:00:00Z").cmp_release("1.0.1", None, at("2026-12-11T13:54:10Z")), Some(Greater));
+        // RPCS3 counts builds; 0.0.44 alone wouldn't tell two of them apart
+        assert_eq!(b("0.0.44-20770", Some(20770), "").cmp_release("0.0.44-20769", Some(20769), None), Some(Greater));
+        assert_eq!(b("95a5c3ee2", None, "2026-02-18").cmp_release("95a5c3e", None, None), Some(Equal));
+        assert_eq!(b("95a5c3ee2", None, "2026-02-18").cmp_release("02d2cb5", None, at("2026-03-24T10:00:00Z")), Some(Less));
+        assert_eq!(b("build 5", None, "").cmp_release("latest", None, None), None);
+    }
 
     #[test]
     fn finds_versions() {
