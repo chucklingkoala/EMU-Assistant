@@ -6,7 +6,7 @@ impl App {
     pub(super) fn ui_settings(&mut self, ctx: &egui::Context) {
         let mut open = self.settings_open;
         let mut changed = false;
-        let (mut check_now, mut open_app) = (false, false);
+        let (mut check_now, mut open_app, mut open_handheld) = (false, false, false);
         egui::Window::new("Settings")
             .open(&mut open)
             .collapsible(false)
@@ -47,6 +47,27 @@ impl App {
                         ui.separator();
                         check(ui, &mut cfg.check_app_updates, true, "Check for EMU Assistant updates at startup",
                             "Looks up the latest EMU Assistant release on GitHub each time the program starts.");
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label("Handheld screen").on_hover_text(
+                                "Large buttons to get games from the drive and send saves to it, for a gamepad or a thumb.",
+                            );
+                            let label = |h: HandheldStart| match h {
+                                HandheldStart::Automatic => "Automatic",
+                                HandheldStart::Always => "Always",
+                                HandheldStart::Never => "Never",
+                            };
+                            egui::ComboBox::from_id_salt("handheld").selected_text(label(cfg.handheld)).show_ui(ui, |ui| {
+                                for (h, tip) in [
+                                    (HandheldStart::Automatic, "On a handheld, when started from a drive that was deployed here before"),
+                                    (HandheldStart::Always, "Whenever started from a drive that another PC exported"),
+                                    (HandheldStart::Never, "Only with --handheld, or with the button here"),
+                                ] {
+                                    changed |= ui.selectable_value(&mut cfg.handheld, h, label(h)).on_hover_text(tip).changed();
+                                }
+                            });
+                            open_handheld = ui.add_enabled(self.job.is_none(), egui::Button::new("Open it now")).clicked();
+                        });
                     }
                     SettingsTab::About => {
                         ui.horizontal(|ui| {
@@ -169,6 +190,9 @@ impl App {
         }
         if open_app {
             self.app_window = true;
+        }
+        if open_handheld {
+            self.enter_handheld();
         }
     }
 

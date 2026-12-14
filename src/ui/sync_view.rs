@@ -106,7 +106,7 @@ impl App {
         if let Some((_, owner)) = &self.export_merge {
             ui.colored_label(
                 ACCENT,
-                format!("This is a direct-play drive set up by {owner}: this machine's ROMs, scraped media and the emulators you tick are added. Everything already on the drive is kept."),
+                format!("This is a direct-play drive set up by {owner}: this machine's ROMs, scraped media, new consoles and the emulators you tick are added. Everything already on the drive is kept."),
             );
         }
         if let Some(a) = action {
@@ -190,7 +190,7 @@ impl App {
             }
         });
         if profile_changed {
-            self.apply_defaults();
+            self.pick_deploy_profile(self.deploy_profile.clone());
         }
     }
 
@@ -273,7 +273,7 @@ impl App {
                 }
                 ui.checkbox(&mut self.sel.media, "Scraped media of selected systems");
                 if merging {
-                    ui.label(RichText::new("Adding to a direct-play drive: gamelists and ES-DE files are not sent, nothing is replaced or deleted.").small().weak());
+                    ui.label(RichText::new("Adding to a direct-play drive: gamelists and the rest of ES-DE are not sent, nothing is replaced or deleted.").small().weak());
                 } else {
                     ui.checkbox(&mut self.prune, "Delete files missing from source").on_hover_text(
                         "Mirror mode for ROMs and scraped media of the selected systems: destination files that no longer exist in the source are deleted. Emulators and ES-DE files are never deleted. You will be asked to confirm.",
@@ -301,6 +301,7 @@ impl App {
 
                 let Some(cat) = cat else { return };
                 if merging {
+                    self.ui_consoles(ui);
                     ui.separator();
                     ui.heading("Emulators");
                     self.ui_emus_to_add(ui, &cat);
@@ -387,6 +388,60 @@ impl App {
         }
     }
 
+    /// Export to a drive another PC set up: the ticked consoles its ES-DE doesn't have.
+    fn ui_consoles(&mut self, ui: &mut egui::Ui) {
+        let consoles: Vec<NewConsole> = self.consoles.iter().filter(|c| self.sel.systems.contains(&c.name)).cloned().collect();
+        if consoles.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.heading("New consoles");
+        for c in &consoles {
+            ui.label(RichText::new(&c.fullname).strong());
+            ui.indent(("console", &c.name), |ui| self.ui_console(ui, c));
+        }
+    }
+
+    fn ui_console(&mut self, ui: &mut egui::Ui, c: &NewConsole) {
+        if let Some(why) = c.refused.as_ref().filter(|_| !c.added) {
+            ui.colored_label(WARN, "Not in the drive's ES-DE, so it won't show these games.");
+            ui.label(RichText::new(format!("Can't be added: {why}.")).small().weak());
+            return;
+        }
+        if !c.added {
+            let mut on = !self.sel.no_console.contains(&c.name);
+            let commands: Vec<String> = c.commands.iter().map(|c| format!("{}: {}", c.label, c.text)).collect();
+            let tip = format!(
+                "Adds your own entry for it to the ES-DE on the drive. Nothing that is there is changed.\nIt is started with:\n{}",
+                commands.join("\n")
+            );
+            if ui.checkbox(&mut on, "Add the console to the drive").on_hover_text(tip).changed() {
+                toggle(&mut self.sel.no_console, &c.name, !on);
+            }
+            if !on {
+                ui.colored_label(WARN, "ES-DE on the drive won't show these games.");
+                return;
+            }
+        }
+        if !c.art.is_empty() {
+            let mut on = !self.sel.no_art.contains(&c.name);
+            let themes: Vec<String> = c.themes().into_iter().map(|(t, n)| format!("{t}: {n} files")).collect();
+            let tip = format!("Art for this console that the drive's copies of your themes lack. Files already there are kept.\n{}", themes.join("\n"));
+            let text = format!("Add its theme art ({} files, {})", c.art.len(), human_bytes(c.art_bytes));
+            if ui.checkbox(&mut on, text).on_hover_text(tip).changed() {
+                toggle(&mut self.sel.no_art, &c.name, !on);
+            }
+        }
+        if !c.added && !c.ready && !c.emulators.iter().any(|id| self.sel.emulators.contains(id)) {
+            ui.colored_label(WARN, "None of its emulators is on the drive.");
+            for id in c.emulators.iter().filter(|id| self.drive_emus.contains_key(*id)) {
+                if ui.button(format!("Take {} along", emu_name(id))).clicked() {
+                    self.emu_override.insert(id.clone(), true);
+                }
+            }
+        }
+    }
+
     /// Export to a drive another PC set up: this PC's emulators that the drive lacks.
     fn ui_emus_to_add(&mut self, ui: &mut egui::Ui, cat: &Catalog) {
         let mut register = None;
@@ -416,7 +471,11 @@ impl App {
     /// One emulator that goes along only when ticked, with what the drive knows about it.
     fn ui_emu_to_add(&mut self, ui: &mut egui::Ui, e: &scan::EmuEntry, register: &mut Option<String>) {
         let name = emu_name(&e.id);
-        let st = if self.mode == Mode::Export { self.drive_emus.get(&e.id).cloned() } else { None };
+        let mut st = if self.mode == Mode::Export { self.drive_emus.get(&e.id).cloned() } else { None };
+        // a console that goes along brings the launch command
+        if let Some(st) = &mut st {
+            st.launchable |= self.consoles.iter().any(|c| c.adds_entry(&self.sel) && c.emulators.contains(&e.id));
+        }
         let merging = self.mode == Mode::Export && self.export_merge.is_some();
         let mut tip = format!("Folder: {}", e.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default());
         if let Some(n) = &e.note {
@@ -497,8 +556,14 @@ impl App {
                         self.sel.systems.remove(&s.name);
                     }
                 }
+                if self.mode == Mode::Export
+                    && ui.button("Fill…").on_hover_text("Choose games by favourites, rating and play time, up to the space you give").clicked()
+                {
+                    self.open_fill();
+                }
             });
         });
+        self.ui_rules(ui);
         for w in &cat.warnings {
             ui.colored_label(WARN, w);
         }
@@ -592,7 +657,9 @@ impl App {
             if ui.add_enabled(can_plan, egui::Button::new("Analyze")).on_hover_text("Compare source and destination").clicked() {
                 self.start_plan();
             }
-            let has_work = plan.as_ref().is_some_and(|p| !p.copy.is_empty() || !p.prune.is_empty());
+            // the games may be there already while their console isn't
+            let new = self.mode == Mode::Export && self.consoles.iter().any(|c| c.adds_entry(&self.sel));
+            let has_work = plan.as_ref().is_some_and(|p| !p.copy.is_empty() || !p.prune.is_empty() || new);
             let can_copy = !busy && fresh && has_work && space_issues.is_empty();
             let label = match self.mode {
                 Mode::Export => "Copy to drive",
@@ -640,6 +707,13 @@ impl App {
             ));
             for s in &space_issues {
                 ui.colored_label(BAD, s);
+            }
+            if fresh && self.mode == Mode::Export {
+                self.ui_dropped(ui, p);
+                let new: Vec<&str> = self.consoles.iter().filter(|c| c.adds_entry(&self.sel)).map(|c| c.fullname.as_str()).collect();
+                if !new.is_empty() {
+                    ui.label(RichText::new(format!("To add to the drive's ES-DE: {}", new.join(", "))).color(ACCENT));
+                }
             }
             if !p.protected.is_empty() {
                 egui::CollapsingHeader::new(format!("Kept {} newer files at destination", p.protected.len()))

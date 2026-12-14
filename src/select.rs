@@ -3,9 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::config::Config;
 use crate::drives::DriveInfo;
 use crate::extras::DriveEmu;
+use crate::fill::{self, Emus, FillResult, FillRules};
 use crate::fsutil::human_bytes;
 use crate::games::GameList;
 use crate::plan::{Plan, Selection};
@@ -27,6 +30,8 @@ pub fn export_selection(cat: &Catalog, cfg: &Config) -> Selection {
         exclude_cheats: cfg.exclude_cheats.unwrap_or(true),
         exclude_thumbnails: cfg.exclude_thumbnails.unwrap_or(true),
         games: cfg.games.clone(),
+        no_console: cfg.no_console.clone(),
+        no_art: cfg.no_art.clone(),
     }
 }
 
@@ -40,7 +45,7 @@ pub fn deploy_selection(cat: &Catalog, cfg: &Config) -> Selection {
         gamelists: true,
         exclude_cheats: cfg.exclude_cheats.unwrap_or(true),
         exclude_thumbnails: cfg.exclude_thumbnails.unwrap_or(true),
-        games: BTreeMap::new(),
+        ..Default::default()
     }
 }
 
@@ -58,9 +63,92 @@ pub fn deploy_profile_selection(cat: &Catalog, cfg: &Config, p: &Selection) -> (
         gamelists: p.gamelists,
         exclude_cheats: cfg.exclude_cheats.unwrap_or(true),
         exclude_thumbnails: cfg.exclude_thumbnails.unwrap_or(true),
+        ..Default::default()
     };
     let overrides = cat.emulators.keys().map(|id| (id.clone(), p.emulators.contains(id))).collect();
     (sel, overrides)
+}
+
+/// How much of a console is taken.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub enum Pick {
+    Off,
+    All,
+    Games(BTreeSet<String>),
+}
+
+fn pick_of(sel: &Selection, system: &str) -> Pick {
+    match (sel.systems.contains(system), sel.games.get(system)) {
+        (false, _) => Pick::Off,
+        (true, None) => Pick::All,
+        (true, Some(g)) => Pick::Games(g.clone()),
+    }
+}
+
+/// What the user of a device changed in what a drive offers it. Only the differences: what
+/// the drive gets later comes along like before.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Choice {
+    /// The profile these are changes to.
+    pub profile: Option<String>,
+    consoles: BTreeMap<String, Pick>,
+    media: Option<bool>,
+    gamelists: Option<bool>,
+    globals: BTreeMap<String, bool>,
+    emulators: BTreeMap<String, bool>,
+}
+
+impl Choice {
+    /// The changes that make `now` of `offer` (selection and emulator overrides).
+    pub fn between(cat: &Catalog, offer: (&Selection, &BTreeMap<String, bool>), now: (&Selection, &BTreeMap<String, bool>)) -> Self {
+        let ((a, a_emus), (b, b_emus)) = (offer, now);
+        Choice {
+            profile: None,
+            consoles: cat.systems.iter().map(|s| (s.name.clone(), pick_of(b, &s.name))).filter(|(n, p)| *p != pick_of(a, n)).collect(),
+            media: (a.media != b.media).then_some(b.media),
+            gamelists: (a.gamelists != b.gamelists).then_some(b.gamelists),
+            globals: cat
+                .globals
+                .iter()
+                .map(|g| (g.id.clone(), b.globals.contains(&g.id)))
+                .filter(|(id, on)| a.globals.contains(id) != *on)
+                .collect(),
+            emulators: b_emus.iter().filter(|(id, on)| a_emus.get(*id) != Some(*on)).map(|(id, on)| (id.clone(), *on)).collect(),
+        }
+    }
+
+    pub fn apply(&self, cat: &Catalog, sel: &mut Selection, emus: &mut BTreeMap<String, bool>) {
+        for (name, pick) in self.consoles.iter().filter(|(n, _)| cat.systems.iter().any(|s| s.name == **n)) {
+            sel.games.remove(name);
+            match pick {
+                Pick::Off => {
+                    sel.systems.remove(name);
+                }
+                Pick::All => {
+                    sel.systems.insert(name.clone());
+                }
+                Pick::Games(g) => {
+                    sel.systems.insert(name.clone());
+                    sel.games.insert(name.clone(), g.clone());
+                }
+            }
+        }
+        sel.media = self.media.unwrap_or(sel.media);
+        sel.gamelists = self.gamelists.unwrap_or(sel.gamelists);
+        for (id, on) in self.globals.iter().filter(|(id, _)| cat.globals.iter().any(|g| g.id == **id)) {
+            if *on {
+                sel.globals.insert(id.clone());
+            } else {
+                sel.globals.remove(id);
+            }
+        }
+        emus.extend(self.emulators.iter().map(|(id, on)| (id.clone(), *on)));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Choice { profile: self.profile.clone(), ..Default::default() }
+    }
 }
 
 /// Emulators referenced by the selected systems: id -> (used by default/override, system names).
@@ -160,6 +248,29 @@ pub fn set_games(sel: &mut Selection, system: &str, picked: BTreeSet<String>, to
         }
         sel.systems.insert(system.to_string());
     }
+}
+
+/// Chooses the consoles and games of `sel` by `rules`; unchanged when what always comes
+/// along doesn't fit. `fixed_emus`: the emulators that go to another PC's drive, where
+/// nothing else but ROMs and media is sent.
+pub fn fill_selection(
+    cat: &Catalog,
+    sel: &mut Selection,
+    overrides: &BTreeMap<String, bool>,
+    fixed_emus: Option<&BTreeSet<String>>,
+    rules: &FillRules,
+) -> FillResult {
+    let mut opts = sel.clone();
+    if fixed_emus.is_some() {
+        opts.globals.clear();
+        opts.gamelists = false;
+    }
+    let emus = fixed_emus.map_or(Emus::Auto(overrides), Emus::Fixed);
+    let r = fill::fill(cat, &opts, &emus, rules, crate::update::version::now_unix());
+    if r.short.is_none() {
+        r.apply(cat, sel);
+    }
+    r
 }
 
 /// Volumes without room for what the plan copies there. `free` gives a volume's free bytes.
@@ -296,6 +407,38 @@ mod tests {
         assert_eq!(system_bytes(snes, &sel), snes.rom_bytes + snes.gamelist_bytes);
         sel.emulators = effective_emus(&cat, &sel, &BTreeMap::new());
         assert!(selected_bytes(&cat, &sel) > system_bytes(snes, &sel));
+    }
+
+    #[test]
+    fn a_choice_keeps_only_the_changes() {
+        let (_tmp, cat) = cat();
+        let cfg = Config::default();
+        let (offer, none) = (deploy_selection(&cat, &cfg), BTreeMap::new());
+        assert!(Choice::between(&cat, (&offer, &none), (&offer, &none)).is_empty());
+
+        let mut now = offer.clone();
+        now.games.insert("snes".into(), ["a.sfc".to_string()].into());
+        now.media = false;
+        let emus: BTreeMap<String, bool> = [("RETROARCH".to_string(), false)].into();
+        let c = Choice::between(&cat, (&offer, &none), (&now, &emus));
+        assert!(!c.is_empty());
+        let (mut sel, mut got) = (offer.clone(), BTreeMap::new());
+        c.apply(&cat, &mut sel, &mut got);
+        assert_eq!((&sel, &got), (&now, &emus));
+        // survives the config file, and consoles that left the drive
+        let c: Choice = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        let mut sel = Selection::default();
+        c.apply(&Catalog::default(), &mut sel, &mut BTreeMap::new());
+        assert!(sel.systems.is_empty());
+
+        // an unticked console stays off while a new one comes along
+        let mut off = offer.clone();
+        off.systems.remove("snes");
+        let c = Choice::between(&cat, (&offer, &none), (&off, &none));
+        let mut later = offer.clone();
+        later.systems.insert("new".into());
+        c.apply(&cat, &mut later, &mut BTreeMap::new());
+        assert!(later.systems.contains("new") && !later.systems.contains("snes"));
     }
 
     #[test]

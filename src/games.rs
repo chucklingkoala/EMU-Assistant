@@ -5,6 +5,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::esde::gamelist::Meta;
 use crate::fsutil::{walk, PART_EXT};
 use crate::paths::long;
 
@@ -21,6 +22,15 @@ pub struct Game {
     pub extras: Vec<String>,
     pub files: u64,
     pub bytes: u64,
+    /// What ES-DE's gamelist says about it; empty until that is read.
+    pub meta: Meta,
+}
+
+impl Game {
+    /// Its title in ES-DE, or its file name.
+    pub fn title(&self) -> &str {
+        self.meta.name.as_deref().unwrap_or(&self.key)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -95,6 +105,18 @@ fn strip_ext(name: &str) -> &str {
         Some((stem, ext)) if !stem.is_empty() && (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) => stem,
         _ => name,
     }
+}
+
+/// The game a file in a system's ROM folder belongs to, by its path below that folder: an
+/// id shared by the discs of a game, and a name to show. `None` for files that are no game.
+pub fn name_in(rel: &Path) -> Option<(String, String)> {
+    let first = rel.components().next()?.as_os_str().to_string_lossy().into_owned();
+    if is_helper(&first) || support_folder(&first).is_some() {
+        return None;
+    }
+    let name = strip_ext(&first);
+    let id = norm(name);
+    Some((if id.is_empty() { name.to_lowercase() } else { id }, name.to_string()))
 }
 
 /// Lowercase words of a name without its `[..]` / `(..)` tags and punctuation.
@@ -446,7 +468,7 @@ pub fn list(dir: &Path) -> GameList {
 
     let mut list: Vec<Game> = units
         .into_iter()
-        .map(|u| Game { key: u.key, paths: u.paths, stems: u.stems.into_iter().collect(), extras: u.extras, files: u.files, bytes: u.bytes })
+        .map(|u| Game { key: u.key, paths: u.paths, stems: u.stems.into_iter().collect(), extras: u.extras, files: u.files, bytes: u.bytes, meta: Meta::default() })
         .collect();
     let add_ons = list.split_off(games);
     list.sort_by_key(|g| g.key.to_lowercase());

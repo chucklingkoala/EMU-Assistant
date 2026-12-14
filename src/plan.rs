@@ -26,6 +26,12 @@ pub struct Selection {
     /// Games picked per system (system -> game keys); systems not listed copy all games.
     #[serde(default)]
     pub games: BTreeMap<String, BTreeSet<String>>,
+    /// Export to another PC's drive: consoles its ES-DE lacks that are not added to it, and
+    /// ones whose theme art isn't.
+    #[serde(default)]
+    pub no_console: BTreeSet<String>,
+    #[serde(default)]
+    pub no_art: BTreeSet<String>,
 }
 
 impl Selection {
@@ -53,6 +59,8 @@ pub struct Group {
     /// Media names (lowercase file names without extension) of games that weren't picked:
     /// such files are neither copied nor deleted.
     pub skip_stems: HashSet<String>,
+    /// When not empty: just these files (relative to `src`) instead of everything below it.
+    pub only: Vec<PathBuf>,
 }
 
 fn skipped_stem(g: &Group, p: &Path) -> bool {
@@ -71,6 +79,7 @@ pub fn groups_for(cat: &Catalog, sel: &Selection) -> Vec<Group> {
             prunable,
             system: system.map(String::from),
             skip_stems,
+            ..Default::default()
         })
     };
     for s in cat.systems.iter().filter(|s| sel.systems.contains(&s.name)) {
@@ -101,9 +110,7 @@ pub fn groups_for(cat: &Catalog, sel: &Selection) -> Vec<Group> {
             src: g.src.clone(),
             excludes: g.excludes.clone(),
             recursive: g.recursive,
-            prunable: false,
-            system: None,
-            skip_stems: HashSet::new(),
+            ..Default::default()
         });
     }
     out
@@ -139,7 +146,7 @@ pub enum Mapper {
     Export { dest_root: PathBuf },
     /// Drive -> target machine: read from the mirror under `pkg_root`, write to remapped roots.
     Deploy { pkg_root: PathBuf, remaps: Vec<(PathBuf, PathBuf)>, overlay: Overlay },
-    /// This machine's ROMs, media and added emulators -> the folders of a direct-play drive set up by another
+    /// This machine's ROMs, media, added emulators and theme art -> the folders of a direct-play drive set up by another
     /// machine.
     Merge { remaps: Vec<(PathBuf, PathBuf)> },
 }
@@ -173,6 +180,7 @@ impl Mapper {
             (this.rom_dir.clone(), mirror(dest_root, &owner.rom_dir)),
             (this.media_dir.clone(), mirror(dest_root, &owner.media_dir)),
             (this.es_root.join("Emulators"), mirror(dest_root, &owner.es_root.join("Emulators"))),
+            (this.es_root.join(r"ES-DE\themes"), mirror(dest_root, &owner.es_root.join(r"ES-DE\themes"))),
         ];
         most_specific_first(&mut remaps);
         Mapper::Merge { remaps }
@@ -237,7 +245,7 @@ pub struct PlanItem {
     pub mtime: FileTime,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Plan {
     pub copy: Vec<PlanItem>,
     pub copy_bytes: u64,
@@ -258,6 +266,8 @@ pub struct Plan {
     /// Bytes still to copy per system (ROMs + gamelist + media).
     pub copy_bytes_by_system: BTreeMap<String, u64>,
     pub warnings: Vec<String>,
+    /// Games on the drive that aren't selected any more, filled in after [`build`].
+    pub dropped: Vec<crate::dropped::DroppedGame>,
 }
 
 /// FAT/exFAT store modification times with 2 second resolution.
@@ -304,7 +314,15 @@ pub fn build(
         let mut group_dsts = HashSet::new();
         let mut items = Vec::new();
         let mut errors = Vec::new();
-        walk(&src_root, &src_ex, g.recursive, &mut errors, |p, meta| {
+        // listed files are looked up one by one; their folders are made by the copy
+        for rel in &g.only {
+            let p = src_root.join(rel);
+            match std::fs::metadata(long(&p)) {
+                Ok(m) if m.is_file() => items.push((p, dst_root.join(rel), m.len(), FileTime::from_last_modification_time(&m))),
+                _ => errors.push(format!("{} not found", p.display())),
+            }
+        }
+        let visit = |p: &Path, meta: &std::fs::Metadata| {
             let Ok(rel) = p.strip_prefix(&src_root) else { return };
             let dst = dst_root.join(rel);
             if meta.is_dir() {
@@ -334,15 +352,18 @@ pub fn build(
                 }
                 items.push((p.to_path_buf(), dst, meta.len(), FileTime::from_last_modification_time(meta)));
             }
-        });
+        };
+        if g.only.is_empty() {
+            walk(&src_root, &src_ex, g.recursive, &mut errors, visit);
+        }
         let src_complete = errors.is_empty();
         plan.warnings.extend(errors.into_iter().map(|e| format!("{}: {e}", g.label)));
 
         // One listing of the destination instead of one metadata call per source file.
         // lowercase path -> (path as it is on disk, size, modification time)
         let mut dst_files: HashMap<String, (PathBuf, u64, FileTime)> = HashMap::new();
-        let mut dst_complete = true;
-        if dst_root.is_dir() {
+        let mut dst_complete = g.only.is_empty();
+        if dst_complete && dst_root.is_dir() {
             let dst_ex: Vec<PathBuf> = g.excludes.iter().map(|e| m.dst(e)).collect();
             let mut dst_errors = Vec::new();
             walk(&dst_root, &dst_ex, g.recursive, &mut dst_errors, |p, meta| {
@@ -440,7 +461,7 @@ mod tests {
             gamelists: true,
             exclude_cheats: false,
             exclude_thumbnails: false,
-            games: BTreeMap::new(),
+            ..Default::default()
         }
     }
 

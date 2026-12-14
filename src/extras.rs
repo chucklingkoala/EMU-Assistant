@@ -7,18 +7,15 @@
 //! already on the drive stay as they are.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
 use quick_xml::escape::{escape, partial_escape};
-use quick_xml::events::Event;
-use quick_xml::Reader;
 
 use crate::esde::find_rules::{self, Rule, Rules};
 use crate::esde::systems::{self, Command, SystemDef};
-use crate::esde::{read_text, tag_name, text};
-use crate::manifest::Manifest;
+use crate::esde::read_text;
+use crate::manifest::{AddedCommand, Manifest};
 use crate::paths::{is_under, mirror, normalize, strip_prefix_ci};
 use crate::scan::{Catalog, EmuEntry, OptionalDir};
 
@@ -60,14 +57,14 @@ fn on_drive(drive_es: &Path, es_root: &Path, p: &Path) -> Option<PathBuf> {
 }
 
 /// An ES-DE folder's rules and systems, bundled and custom.
-struct Side {
+pub(crate) struct Side {
     es: PathBuf,
     bundled: Rules,
-    custom: Rules,
+    pub custom: Rules,
     rules: Rules,
     bundled_systems: Vec<SystemDef>,
     custom_systems: Vec<SystemDef>,
-    systems: Vec<SystemDef>,
+    pub systems: Vec<SystemDef>,
 }
 
 fn uses(c: &Command, id: &str) -> bool {
@@ -75,7 +72,7 @@ fn uses(c: &Command, id: &str) -> bool {
 }
 
 impl Side {
-    fn load(es: &Path) -> Result<Side> {
+    pub fn load(es: &Path) -> Result<Side> {
         let custom_rules = es.join(find_rules::CUSTOM_REL);
         let custom_systems = es.join(systems::CUSTOM_REL);
         Ok(Side {
@@ -89,13 +86,32 @@ impl Side {
         })
     }
 
+    /// The ES-DE folder `es` of the drive `pkg`, with its own find rules only: what direct
+    /// play added to them isn't deployed and goes when it is turned off.
+    pub fn load_own(pkg: &Path, es: &Path, m: &Manifest) -> Result<Side> {
+        let mut s = Side::load(es)?;
+        s.custom = match crate::play::own_text(pkg, m, &es.join(find_rules::CUSTOM_REL))? {
+            Some(t) => find_rules::parse(&t)?,
+            None => Rules::new(),
+        };
+        s.rules = s.bundled.clone();
+        s.rules.extend(s.custom.clone());
+        Ok(s)
+    }
+
+    /// The system has a launch command for the emulator `c` starts.
+    pub fn uses_in(&self, system: &str, c: &Command) -> bool {
+        let ids = systems::emulator_ids(&c.text);
+        self.systems.iter().any(|s| s.name == system && s.commands.iter().any(|x| ids.iter().any(|id| uses(x, id))))
+    }
+
     /// A launch command uses it.
     fn starts(&self, id: &str) -> bool {
         self.systems.iter().any(|s| s.commands.iter().any(|c| uses(c, id)))
     }
 
     /// A find rule leads to it inside this ES-DE folder.
-    fn finds(&self, id: &str) -> bool {
+    pub fn finds(&self, id: &str) -> bool {
         find_rules::resolve_static(id, &self.rules, &self.es).is_some_and(|f| is_under(&f.exe, &self.es))
     }
 
@@ -197,8 +213,7 @@ pub fn register(pkg: &Path, m: &mut Manifest, cat: &Catalog, ids: &BTreeSet<Stri
 fn register_one(pkg: &Path, drive_es: &Path, m: &mut Manifest, cat: &Catalog, e: &EmuEntry) -> Result<Vec<String>> {
     let (Some(dir), Some(exe)) = (&e.dir, &e.exe) else { return Ok(Vec::new()) };
     let es = &cat.roots.es_root;
-    let Some(folder) = folder_of(es, dir) else { return Ok(Vec::new()) };
-    if !on_drive(drive_es, es, exe).is_some_and(|x| x.is_file()) {
+    if folder_of(es, dir).is_none() || !on_drive(drive_es, es, exe).is_some_and(|x| x.is_file()) {
         return Ok(Vec::new());
     }
     let (pc, drive) = (Side::load(es)?, Side::load(drive_es)?);
@@ -209,30 +224,16 @@ fn register_one(pkg: &Path, drive_es: &Path, m: &mut Manifest, cat: &Catalog, e:
             e.id
         )]);
     }
-    let mut log = Vec::new();
-    match pc.rule_for(&drive, &e.id, exe) {
-        Some(rules) => {
-            let block = find_rules::to_xml(&e.id, &rules);
-            let edit = |t: Option<&str>| {
-                let new = insert_before_end(t, "ruleList", &block)?;
-                ensure!(find_rules::parse(&new)?.contains_key(&e.id), "the new rule didn't read back");
-                Ok(new)
-            };
-            if crate::play::edit_original(pkg, m, &drive_es.join(find_rules::CUSTOM_REL), edit)? {
-                log.push(format!("{}: the drive's ES-DE now finds it in Emulators\\{folder}", e.id));
-            }
-        }
-        None if !drive.finds(&e.id) => log.push(format!(
-            "{}: the drive has its own custom find rule for it that doesn't lead to Emulators\\{folder}; it was left as it is",
-            e.id
-        )),
-        None => {}
-    }
+    let mut log = add_rule(pkg, drive_es, m, cat, &e.id)?;
     let bundled = read_text(&drive_es.join(systems::BUNDLED_REL))?;
+    let foreign = crate::play::merge_owner(m, es).is_some();
     for (system, c) in &commands {
         let edit = |t: Option<&str>| add_command(t, &bundled, system, c);
         if crate::play::edit_original(pkg, m, &drive_es.join(systems::CUSTOM_REL), edit)? {
             log.push(format!("{}: added to the drive's ES-DE as \"{}\" for {system}; pick it there under Alternative emulators", e.id, c.label));
+        }
+        if foreign {
+            m.added_commands.push(AddedCommand { system: system.clone(), command: c.clone() });
         }
     }
     record(m, cat, e);
@@ -247,8 +248,37 @@ fn register_one(pkg: &Path, drive_es: &Path, m: &mut Manifest, cat: &Catalog, e:
     Ok(log)
 }
 
+/// Makes the drive's ES-DE find the emulator `id`, when it is on the drive and the drive has
+/// no rule that leads to it. Returns the log lines.
+pub(crate) fn add_rule(pkg: &Path, drive_es: &Path, m: &mut Manifest, cat: &Catalog, id: &str) -> Result<Vec<String>> {
+    let es = &cat.roots.es_root;
+    let Some((dir, exe)) = cat.emulators.get(id).filter(|e| e.copyable).and_then(|e| Some((e.dir.as_ref()?, e.exe.as_ref()?))) else {
+        return Ok(Vec::new());
+    };
+    let Some(folder) = folder_of(es, dir).filter(|_| on_drive(drive_es, es, exe).is_some_and(|x| x.is_file())) else { return Ok(Vec::new()) };
+    let (pc, drive) = (Side::load(es)?, Side::load_own(pkg, drive_es, m)?);
+    let Some(rules) = pc.rule_for(&drive, id, exe) else {
+        return Ok(if drive.finds(id) {
+            Vec::new()
+        } else {
+            vec![format!("{id}: the drive has its own custom find rule for it that doesn't lead to Emulators\\{folder}; it was left as it is")]
+        });
+    };
+    let block = find_rules::to_xml(id, &rules);
+    let edit = |t: Option<&str>| {
+        let new = insert_before_end(t, "ruleList", &block)?;
+        ensure!(find_rules::parse(&new)?.contains_key(id), "the new rule didn't read back");
+        Ok(new)
+    };
+    let changed = crate::play::edit_original(pkg, m, &drive_es.join(find_rules::CUSTOM_REL), edit)?;
+    if crate::play::merge_owner(m, es).is_some() {
+        m.added_rules.insert(id.to_string(), block);
+    }
+    Ok(if changed { vec![format!("{id}: the drive's ES-DE now finds it in Emulators\\{folder}")] } else { Vec::new() })
+}
+
 /// `text` with `block` as the last thing in its root element; a new file when there is none.
-fn insert_before_end(text: Option<&str>, root: &str, block: &str) -> Result<String> {
+pub(crate) fn insert_before_end(text: Option<&str>, root: &str, block: &str) -> Result<String> {
     match text {
         None => Ok(format!("<?xml version=\"1.0\"?>\n<{root}>\n{block}</{root}>\n")),
         Some(t) => {
@@ -259,40 +289,14 @@ fn insert_before_end(text: Option<&str>, root: &str, block: &str) -> Result<Stri
     }
 }
 
-/// Where the `<system>` element called `name` is in `xml`.
-fn system_span(xml: &str, name: &str) -> Option<Range<usize>> {
-    let mut r = Reader::from_str(xml);
-    let (mut start, mut tag, mut found) = (0, String::new(), false);
-    loop {
-        match r.read_event().ok()? {
-            Event::Start(e) => {
-                tag = tag_name(&e);
-                if tag == "system" {
-                    start = xml.get(..r.buffer_position() as usize)?.rfind("<system")?;
-                    found = false;
-                }
-            }
-            Event::Text(t) if tag == "name" => found |= text(&t).trim() == name,
-            Event::End(e) => {
-                if found && e.name().as_ref() == b"system" {
-                    return Some(start..r.buffer_position() as usize);
-                }
-                tag.clear();
-            }
-            Event::Eof => return None,
-            _ => {}
-        }
-    }
-}
-
 /// The custom es_systems.xml `custom` with the launch command `c` added to `system`, after
 /// its other commands so its default stays. A system that is only in ES-DE's `bundled`
 /// file is copied from there first, because a custom entry replaces the bundled one.
-fn add_command(custom: Option<&str>, bundled: &str, system: &str, c: &Command) -> Result<String> {
-    let own = custom.and_then(|t| system_span(t, system));
+pub(crate) fn add_command(custom: Option<&str>, bundled: &str, system: &str, c: &Command) -> Result<String> {
+    let own = custom.and_then(|t| systems::system_span(t, system));
     let block = match (&own, custom) {
         (Some(s), Some(t)) => &t[s.clone()],
-        _ => &bundled[system_span(bundled, system).with_context(|| format!("the drive's ES-DE has no system {system}"))?],
+        _ => &bundled[systems::system_span(bundled, system).with_context(|| format!("the drive's ES-DE has no system {system}"))?],
     };
     let at = block.rfind("</command>").with_context(|| format!("{system} has no launch command"))? + "</command>".len();
     let first = block[..at].rfind("<command").unwrap_or(0);

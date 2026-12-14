@@ -9,7 +9,8 @@ use std::sync::Mutex;
 use anyhow::{bail, ensure, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::esde::{find_rules, gamelist, settings, systems};
+use crate::consoles::{self, CustomSystem};
+use crate::esde::{collections, find_rules, gamelist, settings, systems};
 use crate::fsutil::{dir_size, human_bytes};
 use crate::games::{self, GameList};
 use crate::paths::{eq_ci, is_under, normalize};
@@ -89,6 +90,10 @@ pub struct Catalog {
     /// start what is in them, and they are only copied when ticked.
     #[serde(default)]
     pub unused_emulators: Vec<PathBuf>,
+    /// The systems above that come from this machine's custom `es_systems.xml`. Not stored
+    /// in the manifest.
+    #[serde(skip)]
+    pub custom_systems: Vec<CustomSystem>,
 }
 
 pub fn is_es_root(p: &Path) -> bool {
@@ -174,7 +179,7 @@ fn scan_with(es_root: &Path, workers: usize, cancel: &AtomicBool, status: &mut d
             return None;
         }
         status(format!("Scanning {}…", def.name));
-        let games = games::list(&dir);
+        let mut games = games::list(&dir);
         let (rom_files, rom_bytes) = (games.files, games.bytes);
         if rom_files == 0 {
             return None;
@@ -182,6 +187,7 @@ fn scan_with(es_root: &Path, workers: usize, cancel: &AtomicBool, status: &mut d
 
         let gl_dir = data.join("gamelists").join(&def.name);
         let choices = gamelist::read(&gl_dir.join("gamelist.xml"));
+        choices.describe(&mut games);
         let default_label = choices
             .system
             .clone()
@@ -225,6 +231,9 @@ fn scan_with(es_root: &Path, workers: usize, cancel: &AtomicBool, status: &mut d
     }
     let mut syslist: Vec<SysEntry> = found.into_iter().flatten().flatten().collect();
     syslist.sort_by_key(|s| s.fullname.to_lowercase());
+    collections::describe(&collections::read(&data.join("collections"), &rom_dir), &mut syslist);
+    let names = syslist.iter().map(|s| s.name.clone()).collect();
+    let custom_systems = consoles::scan_custom(&es_root, &names)?;
 
     // then every emulator used by those systems
     let ids: Vec<String> = syslist
@@ -312,6 +321,7 @@ fn scan_with(es_root: &Path, workers: usize, cancel: &AtomicBool, status: &mut d
         emulators,
         globals,
         warnings,
+        custom_systems,
     })
 }
 

@@ -1,5 +1,6 @@
 //! Readers for the ES-DE configuration files described in USERGUIDE.md.
 
+pub mod collections;
 pub mod find_rules;
 pub mod gamelist;
 pub mod settings;

@@ -75,6 +75,14 @@ impl App {
                     }
                 }
                 ui.label(RichText::new(format!("v{}", app_update::VERSION)).weak());
+                let pad = self.handheld.pads.connected();
+                if pad || self.handheld.came {
+                    let label = if pad { "🎮 Handheld screen (Y)" } else { "🎮 Handheld screen" };
+                    let tip = "Large buttons to get games from the drive and send saves to it. Y on the controller opens it, and Y there comes back.";
+                    if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text(tip).clicked() {
+                        self.enter_handheld();
+                    }
+                }
                 if cog.clicked() {
                     self.settings_open = !self.settings_open;
                     if self.settings_open {
@@ -98,30 +106,36 @@ impl App {
         ui.add_space(6.0);
     }
 
+    /// How full the progress bar is, and the text in it.
+    pub(super) fn progress_text(&self, p: &Progress, busy: bool, unit: &str) -> (f32, String) {
+        let frac = if p.total_bytes > 0 {
+            p.done_bytes as f32 / p.total_bytes as f32
+        } else if p.total_files > 0 {
+            p.done_files as f32 / p.total_files as f32
+        } else {
+            1.0
+        };
+        let mut text = format!(
+            "{} / {}   {unit} {} of {}",
+            human_bytes(p.done_bytes),
+            human_bytes(p.total_bytes),
+            (p.done_files + u64::from(busy)).min(p.total_files),
+            p.total_files
+        );
+        if let (true, Some(start)) = (busy, self.copy_started) {
+            let secs = start.elapsed().as_secs_f64().max(0.001);
+            let speed = p.done_bytes as f64 / secs;
+            text += &format!("   {}/s", human_bytes(speed as u64));
+            if speed > 0.0 {
+                text += &format!("   ETA {}", fmt_secs(p.total_bytes.saturating_sub(p.done_bytes) as f64 / speed));
+            }
+        }
+        (frac, text)
+    }
+
     pub(super) fn ui_progress_and_log(&mut self, ui: &mut egui::Ui, busy: bool, unit: &str) {
         if let Some(p) = &self.progress {
-            let frac = if p.total_bytes > 0 {
-                p.done_bytes as f32 / p.total_bytes as f32
-            } else if p.total_files > 0 {
-                p.done_files as f32 / p.total_files as f32
-            } else {
-                1.0
-            };
-            let mut text = format!(
-                "{} / {}   {unit} {} of {}",
-                human_bytes(p.done_bytes),
-                human_bytes(p.total_bytes),
-                (p.done_files + u64::from(busy)).min(p.total_files),
-                p.total_files
-            );
-            if let (true, Some(start)) = (busy, self.copy_started) {
-                let secs = start.elapsed().as_secs_f64().max(0.001);
-                let speed = p.done_bytes as f64 / secs;
-                text += &format!("   {}/s", human_bytes(speed as u64));
-                if speed > 0.0 {
-                    text += &format!("   ETA {}", fmt_secs(p.total_bytes.saturating_sub(p.done_bytes) as f64 / speed));
-                }
-            }
+            let (frac, text) = self.progress_text(p, busy, unit);
             ui.add(egui::ProgressBar::new(frac).text(text));
             if busy && !p.current.is_empty() {
                 ui.label(RichText::new(&p.current).small().weak());

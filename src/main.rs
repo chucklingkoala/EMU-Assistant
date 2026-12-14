@@ -2,15 +2,21 @@
 
 mod bringback;
 mod config;
+mod consoles;
 mod deploy;
+mod device;
 mod drives;
+mod dropped;
 mod esde;
 mod export;
 mod extras;
+mod fill;
 mod fsutil;
+mod gamepad;
 mod games;
 mod gauge;
 mod gauge_geom;
+mod here;
 mod manifest;
 mod paths;
 mod plan;
@@ -29,6 +35,8 @@ use anyhow::Context;
 use eframe::egui;
 
 pub const APP_NAME: &str = "EMU Assistant";
+/// The smallest size of the normal window.
+pub const MIN_WINDOW: [f32; 2] = [900.0, 560.0];
 pub const ICON_PNG: &[u8] = include_bytes!("../Icon/EMU Assistant.png");
 
 fn main() -> anyhow::Result<()> {
@@ -64,15 +72,19 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(start_play(&args[2..]));
     }
 
+    let handheld = ui::Asked {
+        on: args.iter().any(|a| a == "--handheld"),
+        folder: args.iter().skip(1).find(|a| !a.starts_with("--")).map(PathBuf::from),
+    };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
         .with_inner_size([1240.0, 840.0])
-        .with_min_inner_size([900.0, 560.0]);
+        .with_min_inner_size(MIN_WINDOW);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(ICON_PNG) {
         viewport = viewport.with_icon(icon);
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native(APP_NAME, options, Box::new(|cc| Ok(Box::new(ui::App::new(cc)))))
+    eframe::run_native(APP_NAME, options, Box::new(|cc| Ok(Box::new(ui::App::new(cc, handheld)))))
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
 

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::fill::FillRules;
 use crate::update::sources::SourceSpec;
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -21,6 +22,11 @@ pub struct Config {
     pub exclude_thumbnails: Option<bool>,
     /// Games picked per system (system -> game keys); systems not listed copy all games.
     pub games: BTreeMap<String, BTreeSet<String>>,
+    /// Choose the consoles and games by these rules again at every scan and export.
+    pub rules: Option<FillRules>,
+    /// On another PC's drive: consoles not added to its ES-DE, or without their theme art.
+    pub no_console: BTreeSet<String>,
+    pub no_art: BTreeSet<String>,
     // settings (unset means the default)
     pub verify: Option<bool>,
     pub protect_newer: Option<bool>,
@@ -47,6 +53,21 @@ pub struct Config {
     /// On a target machine: where the folders of a package went, by the lowercase ES-DE
     /// folder of the main machine, so relocated folders needn't be typed again.
     pub deploy_targets: BTreeMap<String, crate::scan::Roots>,
+    /// On a target machine: the consoles, games and options chosen here that differ from what
+    /// the package offers, by the same key.
+    pub device_choice: BTreeMap<String, crate::select::Choice>,
+    /// When the large-button screen for handhelds opens.
+    pub handheld: HandheldStart,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandheldStart {
+    /// On a handheld this package was deployed to before.
+    #[default]
+    Automatic,
+    /// Whenever it is started from a drive with a package.
+    Always,
+    Never,
 }
 
 /// What a profile remembers: the Export selection and the destination.
@@ -60,6 +81,7 @@ pub struct Profile {
     pub gamelists: Option<bool>,
     pub emu_override: BTreeMap<String, bool>,
     pub games: BTreeMap<String, BTreeSet<String>>,
+    pub rules: Option<FillRules>,
 }
 
 impl Config {
@@ -111,6 +133,7 @@ impl Config {
             gamelists: self.gamelists,
             emu_override: self.emu_override.clone(),
             games: self.games.clone(),
+            rules: self.rules.clone(),
         }
     }
 
@@ -123,6 +146,7 @@ impl Config {
         self.gamelists = p.gamelists;
         self.emu_override = p.emu_override.clone();
         self.games = p.games.clone();
+        self.rules = p.rules.clone();
     }
 
     /// Stores the working selection under the active profile, then makes `name` active and

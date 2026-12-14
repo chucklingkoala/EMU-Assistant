@@ -2,7 +2,13 @@
 //! Update (newer ES-DE / emulator builds), plus the Settings and Restore windows.
 
 mod bringback_view;
+mod fill_view;
 mod games_view;
+mod handheld;
+mod handheld_list;
+mod handheld_main;
+mod handheld_screens;
+mod handheld_view;
 mod play_view;
 mod self_update;
 mod settings;
@@ -22,7 +28,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{unbounded, Receiver, TryRecvError};
 use eframe::egui::{self, Color32, RichText};
 
-use crate::config::{self, Config};
+use crate::config::{self, Config, HandheldStart};
 use crate::deploy;
 use crate::drives::{self, DriveInfo};
 use crate::extras::{self, DriveEmu};
@@ -41,8 +47,11 @@ use crate::update::sources::{self, Kind};
 use crate::update::{self, Status, UpdateItem};
 use crate::APP_NAME;
 use crate::bringback::{self, Direction};
+use crate::consoles::{self, NewConsole};
+use crate::dropped::Removal;
 use crate::paths::key;
 
+pub use handheld_view::Asked;
 use theme::*;
 use widgets::*;
 
@@ -112,6 +121,8 @@ enum Job {
     Games { rx: Receiver<Msg<Vec<(String, GameList)>>>, cancel: Arc<AtomicBool>, open: Option<String> },
     /// Bring back: comparing the emulator folders.
     Find { rx: Receiver<Msg<bringback::Found>>, cancel: Arc<AtomicBool> },
+    /// Export: looking up the files of games to remove from the drive `dest`.
+    Removal { rx: Receiver<Msg<Removal>>, cancel: Arc<AtomicBool>, dest: String },
     /// Direct play: checking the drive.
     PlayCheck { rx: Receiver<Msg<play::Report>>, cancel: Arc<AtomicBool> },
 }
@@ -125,10 +136,14 @@ impl Job {
             | Job::Copy { cancel, .. }
             | Job::Games { cancel, .. }
             | Job::Find { cancel, .. }
+            | Job::Removal { cancel, .. }
             | Job::PlayCheck { cancel, .. } => cancel.store(true, Ordering::Relaxed),
         }
     }
 }
+
+/// The ticked consoles and the picked games.
+type Chosen = (BTreeSet<String>, BTreeMap<String, BTreeSet<String>>);
 
 /// Files ticked in one backup of the Restore window.
 struct RestorePick {
@@ -158,6 +173,13 @@ pub struct App {
     /// System whose game picker is open, and the picker's filter text.
     games_open: Option<String>,
     games_filter: String,
+    games_view: games_view::View,
+    games_rows: games_view::Rows,
+    /// Export: the Fill window, and the consoles and games the kept rules chose.
+    fill: Option<fill_view::FillWindow>,
+    rules_sel: Option<Chosen>,
+    /// Export: games to remove from the drive, waiting for a yes.
+    removal: Option<Arc<Removal>>,
     /// Deploy: the profile on the drive whose selection is ticked (None: everything).
     deploy_profile: Option<String>,
     /// Export: a profile name being typed: (the profile being renamed, or None for a new one; text).
@@ -187,6 +209,8 @@ pub struct App {
     /// Export: what the destination drive has of this machine's `Emulators` folder.
     /// Empty without a destination.
     drive_emus: BTreeMap<String, DriveEmu>,
+    /// Export to another PC's drive: this PC's consoles that its ES-DE lacks.
+    consoles: Vec<NewConsole>,
     /// Export: other machines that added ROMs to the destination drive.
     export_contributors: Vec<String>,
     // update
@@ -215,6 +239,7 @@ pub struct App {
     /// Older copies installed on this machine, offered for replacement by the drive's exe.
     old_copies: Vec<(OldCopy, bool)>,
     old_copies_dismissed: bool,
+    handheld: handheld_view::Handheld,
     // state
     drives: Vec<DriveInfo>,
     job: Option<Job>,
@@ -236,7 +261,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext) -> Self {
+    pub fn new(cc: &eframe::CreationContext, asked: Asked) -> Self {
         apply_theme(&cc.egui_ctx);
         let cfg = config::load();
         let mut app = App {
@@ -256,6 +281,11 @@ impl App {
             prune: false,
             games_open: None,
             games_filter: String::new(),
+            games_view: Default::default(),
+            games_rows: Default::default(),
+            fill: None,
+            rules_sel: None,
+            removal: None,
             deploy_profile: None,
             profile_edit: None,
             bb_dir: Direction::ToDrive,
@@ -272,6 +302,7 @@ impl App {
             export_merge_for: String::new(),
             drive_es: None,
             drive_emus: BTreeMap::new(),
+            consoles: Vec::new(),
             export_contributors: Vec::new(),
             upd_items: Vec::new(),
             upd_root: None,
@@ -291,6 +322,7 @@ impl App {
             restart: false,
             old_copies: Vec::new(),
             old_copies_dismissed: false,
+            handheld: Default::default(),
             drives: drives::list(),
             job: None,
             status: String::new(),
@@ -322,7 +354,16 @@ impl App {
         if !cfg!(debug_assertions) && app.cfg.check_app_updates() {
             app.start_app_check();
         }
-        if let Some(dir) = exe_dir.filter(|_| on_drive) {
+        let mut start = crate::device::Start { asked: asked.on, on_drive, ..Default::default() };
+        if asked.on && (asked.folder.is_some() || !on_drive) {
+            // --handheld from a shortcut: the drive in the command, or the one that is plugged in
+            app.mode = Mode::Deploy;
+            let dir = asked.folder.or_else(|| handheld::find_package(&app.cfg));
+            app.pkg_root = dir.map(|d| normalize(&d).display().to_string()).unwrap_or_default();
+            if !app.pkg_root.is_empty() {
+                app.load_package();
+            }
+        } else if let Some(dir) = exe_dir.filter(|_| on_drive) {
             // started from a drive that holds an export: deploy
             app.mode = Mode::Deploy;
             app.pkg_root = dir.display().to_string();
@@ -333,6 +374,17 @@ impl App {
             app.start_scan();
         } else {
             app.status = "Pick your ES-DE folder to begin.".into();
+        }
+        if let Some(m) = &app.manifest {
+            (start.known, start.source) = handheld::known_here(m, &app.cfg);
+        }
+        // only looked up when it can matter
+        start.handheld = start.known && crate::device::is_handheld(|| {
+            app.handheld.pads.poll();
+            app.handheld.pads.connected()
+        });
+        if start.opens(app.cfg.handheld) {
+            app.enter_handheld();
         }
         app
     }
@@ -387,12 +439,15 @@ impl App {
         self.report = None;
         self.progress = None;
         self.games_open = None;
+        self.fill = None;
+        self.removal = None;
         let Some(cat) = self.cat() else { return };
         match self.mode {
             Mode::Update | Mode::BringBack => {}
             Mode::Export => {
                 self.sel = select::export_selection(&cat, &self.cfg);
                 self.emu_override = self.cfg.emu_override.clone();
+                self.apply_rules();
             }
             Mode::Deploy => {
                 let profile = self.deploy_profile.as_ref().and_then(|n| self.manifest.as_ref()?.profiles.get(n)).cloned();
@@ -403,6 +458,10 @@ impl App {
                         self.emu_override.clear();
                     }
                 }
+                // what was chosen here before
+                if let Some(c) = self.cfg.device_choice.get(&key(&cat.roots.es_root)).filter(|c| c.profile == self.deploy_profile) {
+                    c.apply(&cat, &mut self.sel, &mut self.emu_override);
+                }
                 // picked games need the drive's game lists
                 if self.job.is_none() {
                     let picked: Vec<String> = self.sel.games.keys().cloned().collect();
@@ -410,6 +469,34 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Deploy: remembers what is ticked here, as changes to what the package offers.
+    fn remember_choice(&mut self) {
+        let (Mode::Deploy, Some(cat)) = (self.mode, self.deploy_cat.clone()) else { return };
+        let profile = self.deploy_profile.as_ref().and_then(|n| self.manifest.as_ref()?.profiles.get(n));
+        let (sel, emus) = match profile {
+            Some(p) => select::deploy_profile_selection(&cat, &self.cfg, p),
+            None => (select::deploy_selection(&cat, &self.cfg), BTreeMap::new()),
+        };
+        let mut c = select::Choice::between(&cat, (&sel, &emus), (&self.sel, &self.emu_override));
+        c.profile = self.deploy_profile.clone();
+        let id = key(&cat.roots.es_root);
+        if c.is_empty() {
+            self.cfg.device_choice.remove(&id);
+        } else {
+            self.cfg.device_choice.insert(id, c);
+        }
+        config::save(&self.cfg);
+    }
+
+    /// Deploy: ticks what the package offers for `profile`, without earlier changes.
+    fn pick_deploy_profile(&mut self, profile: Option<String>) {
+        self.deploy_profile = profile;
+        if let Some(cat) = &self.deploy_cat {
+            self.cfg.device_choice.remove(&key(&cat.roots.es_root));
+        }
+        self.apply_defaults();
     }
 
     /// Export: copies what is on screen into the config's working selection. Only after a
@@ -426,6 +513,8 @@ impl App {
         self.cfg.gamelists = Some(self.sel.gamelists);
         self.cfg.emu_override = self.emu_override.clone();
         self.cfg.games = self.sel.games.clone();
+        self.cfg.no_console = self.sel.no_console.clone();
+        self.cfg.no_art = self.sel.no_art.clone();
     }
 
     fn profile_action(&mut self, a: ProfileAction) {
@@ -511,11 +600,11 @@ impl App {
     fn start_list_games(&mut self, names: &[String], open: Option<String>) -> bool {
         let Some(cat) = &self.deploy_cat else { return false };
         let pkg = normalize(Path::new(self.pkg_root.trim()));
-        let todo: Vec<(String, PathBuf)> = cat
+        let todo: Vec<(String, PathBuf, Option<PathBuf>)> = cat
             .systems
             .iter()
             .filter(|s| s.games.is_none() && names.contains(&s.name))
-            .map(|s| (s.name.clone(), mirror(&pkg, &s.rom_dir)))
+            .map(|s| (s.name.clone(), mirror(&pkg, &s.rom_dir), s.gamelist_dir.as_ref().map(|d| mirror(&pkg, d))))
             .collect();
         if todo.is_empty() {
             return false;
@@ -525,13 +614,17 @@ impl App {
         let c = cancel.clone();
         thread::spawn(move || {
             let mut out = Vec::new();
-            for (name, dir) in todo {
+            for (name, dir, gamelist) in todo {
                 if c.load(Ordering::Relaxed) {
                     let _ = tx.send(Msg::Done(Err(anyhow::anyhow!("cancelled"))));
                     return;
                 }
                 let _ = tx.send(Msg::Status(format!("Listing the {name} games on the drive…")));
-                out.push((name, games::list(&dir)));
+                let mut list = games::list(&dir);
+                if let Some(g) = gamelist {
+                    crate::esde::gamelist::read(&g.join("gamelist.xml")).describe(&mut list);
+                }
+                out.push((name, list));
             }
             let _ = tx.send(Msg::Done(Ok(out)));
         });
@@ -660,12 +753,15 @@ impl App {
             (Some(cat), Some(m)) => play::merge_owner(m, &cat.roots.es_root),
             _ => None,
         };
-        self.drive_emus = match &self.export_cat {
+        (self.drive_emus, self.consoles) = match &self.export_cat {
             Some(cat) if dest.is_absolute() && dest.is_dir() => {
-                let es = self.export_merge.as_ref().map_or(&cat.roots.es_root, |(r, _)| &r.es_root);
-                extras::drive_state(cat, &mirror(&dest, es), &m.map(|m| m.adding).unwrap_or_default())
+                let es = mirror(&dest, self.export_merge.as_ref().map_or(&cat.roots.es_root, |(r, _)| &r.es_root));
+                let emus = extras::drive_state(cat, &es, &m.as_ref().map(|m| m.adding.clone()).unwrap_or_default());
+                // the drive's own PC sends its custom systems and themes as they are
+                let new = m.filter(|_| self.export_merge.is_some()).map(|m| consoles::new_consoles(cat, &es, &m, &emus)).unwrap_or_default();
+                (emus, new)
             }
-            _ => BTreeMap::new(),
+            _ => Default::default(),
         };
     }
 
@@ -722,8 +818,9 @@ impl App {
             return;
         }
         let groups = if merge {
-            let (g, warnings) = plan::merge_groups(&cat, &self.sel);
-            for w in warnings {
+            let (mut g, warnings) = plan::merge_groups(&cat, &self.sel);
+            g.extend(consoles::art_groups(&cat, &self.consoles, &self.sel));
+            for w in warnings.into_iter().chain(consoles::warnings(&self.consoles, &self.sel)) {
                 self.log(format!("Warning: {w}"));
             }
             g
@@ -738,10 +835,18 @@ impl App {
         let (tx, rx) = unbounded();
         let cancel = Arc::new(AtomicBool::new(false));
         let c = cancel.clone();
+        // an ordinary export also looks for games on the drive that aren't picked any more
+        let dropped = (self.mode == Mode::Export && !merge)
+            .then(|| (self.sel.clone(), self.cfg.active_profile.clone(), normalize(Path::new(self.dest.trim()))));
         thread::spawn(move || {
-            let res = plan::build(&groups, &mapper, &opts, &c, &mut |s| {
+            let mut res = plan::build(&groups, &mapper, &opts, &c, &mut |s| {
                 let _ = tx.send(Msg::Status(s));
             });
+            if let (Ok(p), Some((sel, profile, dest))) = (&mut res, dropped) {
+                if let Ok(Some(m)) = manifest::load(&dest) {
+                    p.dropped = crate::dropped::find(&cat, &sel, profile.as_deref(), &dest, &m);
+                }
+            }
             let _ = tx.send(Msg::Done(res));
         });
         self.plan = None;
@@ -799,6 +904,7 @@ impl App {
                 if self.manifest.as_ref().is_some_and(|m| !m.profiles.is_empty()) {
                     self.cfg.device_profile = self.deploy_profile.clone();
                 }
+                self.remember_choice();
                 self.remember_targets();
                 thread::spawn(move || {
                     let _awake = crate::power::KeepAwake::start();
@@ -830,7 +936,18 @@ impl App {
 
     // ---------- bring back ----------
 
+    /// Runs `f` as if this tab was open: the handheld screen does more than one thing.
+    fn in_mode(&mut self, mode: Mode, f: impl FnOnce(&mut Self)) {
+        let before = std::mem::replace(&mut self.mode, mode);
+        f(self);
+        self.mode = before;
+    }
+
     fn start_find(&mut self) {
+        self.in_mode(Mode::BringBack, Self::find_saves);
+    }
+
+    fn find_saves(&mut self) {
         let Some(cat) = self.deploy_cat.clone() else { return };
         let mapper = match self.mapper() {
             Ok(m) => m,
@@ -868,6 +985,10 @@ impl App {
     }
 
     fn start_bring_back(&mut self) {
+        self.in_mode(Mode::BringBack, Self::copy_saves);
+    }
+
+    fn copy_saves(&mut self) {
         let (Some(found), Some(cat), Ok(mapper)) = (self.bb_found.clone(), self.deploy_cat.clone(), self.mapper()) else { return };
         // emulators running here could be writing the files right now
         let running: BTreeSet<String> = self
@@ -1189,6 +1310,19 @@ impl App {
                     None
                 }
             },
+            Job::Removal { rx, cancel, dest } => match drain(&rx, &mut self.status) {
+                None => Some(Job::Removal { rx, cancel, dest }),
+                Some(Ok(r)) => {
+                    self.status = format!("{} files of {} games can be removed", r.files.len(), r.games.len());
+                    // asked for another drive: forget it
+                    self.removal = (dest == self.dest && self.mode == Mode::Export).then(|| Arc::new(r));
+                    None
+                }
+                Some(Err(e)) => {
+                    self.status = format!("Could not look up the files: {e:#}");
+                    None
+                }
+            },
             Job::Find { rx, cancel } => match drain(&rx, &mut self.status) {
                 None => Some(Job::Find { rx, cancel }),
                 Some(Ok(found)) => {
@@ -1218,7 +1352,9 @@ impl App {
                         (None, false) => "Drive checked; see the Direct play window".into(),
                     };
                     self.play_portable = self.manifest.as_ref().and_then(|m| m.play.as_ref()).map(|p| p.make_portable.clone()).unwrap_or_default();
-                    self.play_download.retain(|id| r.emulators.iter().any(|e| &e.id == id) || id == play_view::DL_CORES);
+                    // only what is still missing
+                    let gone = |e: &play::EmuLine| matches!(e.state, play::EmuState::Missing { .. });
+                    self.play_download.retain(|id| if id == play_view::DL_CORES { !r.missing_cores.is_empty() } else { r.emulators.iter().any(|e| &e.id == id && gone(e)) });
                     self.play_report = Some(Arc::new(r));
                     None
                 }
@@ -1371,6 +1507,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.gamepad_input(raw);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_job();
         self.poll_app_check();
@@ -1393,6 +1533,7 @@ impl eframe::App for App {
         if self.app_rx.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
+        self.check_rules();
         self.sel.emulators = self.effective_emus();
         // these two live in the settings now
         self.sel.exclude_cheats = self.cfg.exclude_cheats.unwrap_or(true);
@@ -1401,6 +1542,15 @@ impl eframe::App for App {
         let busy = self.job.is_some();
         if busy {
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        self.handheld_frame(ctx);
+        if self.handheld.on {
+            self.drive_handheld();
+            self.ui_handheld(ctx);
+            if self.confirm_close {
+                self.ui_confirm_close(ctx);
+            }
+            return;
         }
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| self.ui_top(ui, busy));
@@ -1426,6 +1576,12 @@ impl eframe::App for App {
         }
         if self.games_open.is_some() {
             self.ui_games(ctx);
+        }
+        if self.fill.is_some() {
+            self.ui_fill(ctx);
+        }
+        if self.removal.is_some() {
+            self.ui_confirm_removal(ctx);
         }
         if self.play_open {
             self.ui_play(ctx);

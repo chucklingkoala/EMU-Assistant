@@ -888,11 +888,25 @@ pub fn merge_owner(m: &Manifest, this_es_root: &Path) -> Option<(crate::scan::Ro
     (other_machine || other_folder).then(|| (m.catalog.roots.clone(), if m.source_machine.is_empty() { "another PC".into() } else { m.source_machine.clone() }))
 }
 
+/// The text of a file of the drive's own setup, without what direct play changed in it:
+/// what [`edit_original`] starts from. `None`: no such file.
+pub fn own_text(pkg: &Path, m: &Manifest, file: &Path) -> Result<Option<String>> {
+    let pkg = normalize(pkg);
+    let Ok(cur) = std::fs::read(long(file)) else { return Ok(None) };
+    let touched = strip_prefix_ci(file, &pkg).and_then(|rel| m.play.as_ref()?.touched.get(&key(&rel))).filter(|e| e.written == sha(&cur));
+    match touched {
+        Some(e) if e.created => Ok(None),
+        Some(e) => read_text(&orig_of(&pkg, &e.rel)).map(Some),
+        None => read_text(file).map(|t| Some(strip_section(&t).0)),
+    }
+}
+
 /// Changes a file of the drive's own setup (not a direct-play fix) with `f`, which gets its
 /// text (`None`: no such file). While the file is as direct play wrote it, the change goes
 /// into its original, so Deploy and Turn off keep it; [`reapply`] then brings the file on
 /// the drive up to date. Otherwise the file itself is changed, keeping a `.emuasist-bak` of
-/// the first version. `Ok(false)`: nothing to change.
+/// the first version. It stays only just newer than it was, so that a version the drive's
+/// own PC saved later still counts as newer. `Ok(false)`: nothing to change.
 pub fn edit_original(pkg: &Path, m: &mut Manifest, file: &Path, f: impl FnOnce(Option<&str>) -> Result<String>) -> Result<bool> {
     let pkg = normalize(pkg);
     let rel = strip_prefix_ci(file, &pkg).with_context(|| format!("{} is not on the drive", file.display()))?;
@@ -927,8 +941,11 @@ pub fn edit_original(pkg: &Path, m: &mut Manifest, file: &Path, f: impl FnOnce(O
             std::fs::copy(long(file), long(&bak)).with_context(|| format!("backing up {}", file.display()))?;
         }
     }
+    // a file that wasn't there (2001): any version of the owner's is newer
+    let was = if base.is_some() { mtime(file) } else { FileTime::from_unix_time(1_000_000_000, 0) };
     std::fs::create_dir_all(long(file.parent().context("no folder")?))?;
     write_atomic(file, new.as_bytes())?;
+    filetime::set_file_mtime(long(file), FileTime::from_unix_time(was.unix_seconds() + 10, 0))?;
     Ok(true)
 }
 
@@ -981,7 +998,7 @@ pub fn portable_text(p: &Portable) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::plan::{build, groups_for, Mapper, PlanOptions, Selection};
     use crate::scan::{scan, tests::fake_install, Roots};
@@ -1000,13 +1017,13 @@ mod tests {
         }
     }
 
-    fn w(p: &Path, s: &str) {
+    pub fn w(p: &Path, s: &str) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, s).unwrap();
     }
 
     /// Every file below `dir` (relative path -> content hash), `EMUAssistant\manifest.json` left out.
-    fn snapshot(dir: &Path) -> BTreeMap<String, String> {
+    pub fn snapshot(dir: &Path) -> BTreeMap<String, String> {
         walkdir::WalkDir::new(dir)
             .into_iter()
             .flatten()
@@ -1020,15 +1037,15 @@ mod tests {
         walkdir::WalkDir::new(dir).into_iter().flatten().filter(|e| e.file_type().is_dir()).map(|e| e.path().display().to_string().to_lowercase()).collect()
     }
 
-    struct Setup {
+    pub struct Setup {
         _tmp: tempfile::TempDir,
-        root: PathBuf,
-        cat: Catalog,
-        drive: PathBuf,
+        pub root: PathBuf,
+        pub cat: Catalog,
+        pub drive: PathBuf,
     }
 
     /// A source install with an extra emulator outside the ES-DE folder, exported to a drive.
-    fn setup() -> Setup {
+    pub fn setup() -> Setup {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
         let (es, _) = fake_install(&root.join("main"));
@@ -1073,7 +1090,7 @@ mod tests {
         check(drive, &m, &BTreeMap::new(), &AtomicBool::new(false), &mut |_| {}).unwrap()
     }
 
-    fn enable_now(drive: &Path, portable: &[&str]) -> Vec<String> {
+    pub fn enable_now(drive: &Path, portable: &[&str]) -> Vec<String> {
         let mut m = manifest::load(drive).unwrap().unwrap();
         let opts = Options { make_portable: portable.iter().map(|s| s.to_string()).collect() };
         let log = enable(drive, &mut m, &opts).unwrap();

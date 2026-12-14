@@ -17,7 +17,7 @@
 
 <p align="center">
   <img src="docs/images/export.png" alt="EMU Assistant export screen" width="900"><br>
-  <img src="docs/images/update.png" alt="EMU Assistant update screen" width="900">
+  <img src="docs/images/handheld.png" alt="The handheld screen, for a controller" width="900">
 </p>
 
 ---
@@ -37,10 +37,12 @@ Copies are **incremental and resumable**. Files that are already up to date are 
 ## Features
 
 - **Console picker** listing every ES-DE system that has games, with file count, ROM size, media size and the total space each one needs.
-- **Pick single games** of a system, e.g. only the Switch games you're playing right now. Their updates and DLC from `_Updates` come along automatically.
+- **Pick single games** of a system, e.g. only the Switch games you're playing right now. Their updates and DLC from `_Updates` come along automatically. Titles, ratings and play times from your gamelists help you choose.
+- **Fill the drive by rules:** your favourites, what you played lately, then the best rated games, up to the space you give. Keep the rules and every export follows your ES-DE favourites.
+- **Handheld screen:** the whole app for a controller or a thumb. Choose consoles and games, see what fits, copy them, and send your saves back, without a mouse.
 - **Profiles** for several devices: one selection for the ROG Ally, another for the Legion Go, on one shared drive or a drive each. Deploy on each device ticks its own part.
 - **Bring saves back** from the handheld to the main machine: saves and save states are found in the emulator folders and ticked for you, and every save they replace is kept in a backup zip.
-- **Direct play from the drive:** on a fast external SSD, start ES-DE right from the drive on any Windows PC. A report shows what's ready, what will be fixed and which emulators are missing or keep their settings on each PC; missing emulators and RetroArch cores can be downloaded. Other PCs can add their ROMs, and emulators the drive lacks, to the same drive. Fully reversible.
+- **Direct play from the drive:** on a fast external SSD, start ES-DE right from the drive on any Windows PC. A report shows what's ready, what will be fixed and which emulators are missing or keep their settings on each PC; missing emulators and RetroArch cores can be downloaded. Other PCs can add their ROMs, custom consoles, and emulators the drive lacks, to the same drive. Fully reversible.
 - **Automatic emulator detection** using ES-DE's own `es_systems.xml` and `es_find_rules.xml`. It respects the alternative emulators you picked in ES-DE, for a whole system or for individual games.
 - **Slot in any other emulator:** Export also lists the rest of your `Emulators` folder and shows which ones the drive doesn't have. Tick the ones to add, including emulators ES-DE ships no rules for, and the drive's ES-DE is set up to start them.
 - **Fuel-can gauge** showing how full the destination drive will be after the sync, and a warning before you run out of space.
@@ -103,12 +105,36 @@ Click the **Games** button of a system (it shows `50 games`) to open the game pi
 - **Shared folders are always copied.** Other folders starting with `_`, such as `_Firmware` and `_Keys`, go with every selection.
 - **One game, all its files.** A game folder (PS3, Wii U, PS4), a `.cue` sheet with its tracks, or an `.m3u` playlist with its discs counts as one game.
 - **Scraped media** is copied for the picked games only. The gamelist is copied whole.
-- **Unticked games stay on the drive.** Unticking a game only stops it being copied. Games already on the drive are kept, even with *Delete files missing from source* on. To swap games on a small drive, delete the old ones from the drive yourself.
+- **Unticked games stay on the drive.** Unticking a game only stops it being copied. Games already on the drive are kept, even with *Delete files missing from source* on. To make room, see [Removing games from the drive](#removing-games-from-the-drive).
 - **Select all** in the picker goes back to copying every game, including games you add later.
+
+<img src="docs/images/games.png" alt="Game picker with a few SNES games ticked" width="900">
+
+The list shows the titles from your gamelists, with the size, rating, when you last played and for how long. Click a column's name to sort by it (★ puts your favourites first). Above the list you can narrow it down to favourites, games you (never) played, a genre, one of your ES-DE collections, a number of players or a rating; **Select all** and **Select none** then only touch the games you see. Games you haven't scraped are listed by file name.
 
 The picker also works in **Deploy** mode, where it lists the games on the drive, so you can put only some of them on the handheld.
 
 Exporting again later only copies what changed. Selecting more consoles adds them to the same drive. Drives exported with an older version (which used `EMU Assistant\` and `EMU Assistant.exe`) are still recognized and are switched to the new names on the next export.
+
+#### Filling the drive by rules
+
+Press **Fill…** above the consoles to have games chosen for you:
+
+<img src="docs/images/fill.png" alt="Fill window with the rules and the games they give per console" width="900">
+
+- **Space to use:** suggested from the free space on the drive plus what this PC already has there, leaving 5% free. It covers everything that is selected, so also media, emulators and ES-DE.
+- **Always take:** your favourites, games played in the last so many days, and the games in custom collections you tick.
+- **Then fill with** the best rated games, the ones you played most or last, or the smallest, at most so many per console if you like.
+- **Leave out** completed games, hidden games or games over a size. Favourites and games in a ticked collection come along anyway.
+- **Consoles:** all of them, or only the ones ticked now.
+
+The window shows right away how many games that gives per console; hover over a console for their names. **Choose these games** ticks them, and you can change the ticks afterwards. The information comes from ES-DE's gamelists, so scrape your games first: without ratings there is nothing to order by.
+
+Tick **Choose again at every scan and export** to keep the rules, in the active profile if there is one. Mark a game as favourite in ES-DE, and the next export (also with `--export`) takes it along. Ticking a console or game by hand ends the rules, because the next scan would undo your change.
+
+#### Removing games from the drive
+
+Games that are on the drive but no longer selected take up space. After **Analyze**, EMU Assistant says how many there are. **Remove from drive…** lists the games and their files first, and deletes them, with their media, after you confirm. Your PC keeps them. Only files that are the same as the ones on this PC are deleted, games that another profile on the drive uses stay, and so do games that only other PCs have. `--export` never deletes anything.
 
 #### Adding other emulators
 
@@ -147,9 +173,39 @@ With two profiles on one drive, a console's size shown in Deploy before Analyze 
 
 If the ROM or media folder ends up somewhere different from the main machine, EMU Assistant updates `ROMDirectory` and `MediaDirectory` in the target's `es_settings.xml`. The original is kept as `es_settings.xml.emuasist-bak`. Start ES-DE and play.
 
-The target folders you chose are remembered on this machine, so the next deploy from the same main machine uses them again.
+The target folders you chose and the consoles, games and emulators you ticked are remembered on this machine, so the next deploy from the same main machine starts with them. Consoles that are new on the drive since then are ticked too.
 
 If the drive was exported under [profiles](#profiles-one-selection-per-device), pick this device's profile in the **Profile** row first.
+
+#### The handheld screen
+
+The handheld screen does what the normal window does, full screen and with a controller, a thumb, or the arrow keys. The first screen shows the space on the drive or device, what your choice adds to it and what is free after that, and has three large buttons:
+
+- **Get games** deploys what you chose. It tells you how many games are new, whether they fit, and which saves on the device would be replaced. You can then copy everything, or keep the saves on this device.
+- **Choose consoles and games** lists the consoles with their size and whether they are here already. **X** opens the games of a console: tick them one by one, or filter by rating, players, genre or collection and tick all that is listed. The space bar below the list follows every tick.
+- **Send my saves** copies new and newer saves to the drive, like [Bring back](#3-bring-saves-back-handheld-to-main-machine). Bring them home on the main machine.
+
+<p>
+  <img src="docs/images/handheld-consoles.png" alt="Consoles on the handheld screen, with the space bar below" width="445">
+  <img src="docs/images/handheld-games.png" alt="Choosing the games of a console with a controller" width="445">
+</p>
+
+On the main machine the same screen works the other way: **Copy games to the drive**, **Choose consoles and games**, and **Bring saves home**. There you can also fill the drive by rules, choose another drive, and remove games from it that you no longer choose.
+
+**More…** has the rest: options and emulators, profiles, where the games go, updates of ES-DE and the emulators, backups, direct play, settings and the log. A new device can be set up here too: pick the drive its games go to. For typing you still need the normal window: folders, searching games by name, naming a profile, and the update sources.
+
+| Controller | Keyboard | Does |
+|---|---|---|
+| D-pad or left stick | Arrow keys | Move; left and right change a value, or go to the next letter in a list of games |
+| **A** | Enter | Select |
+| **B** | Esc | Back |
+| **X** | X | Games of a console, details, or the buttons above a list |
+| **LB** / **RB** | Page Up / Page Down | A page up or down |
+| **Y** | | To the normal window, and back |
+
+With a controller connected, **Y** opens the handheld screen from any tab of the normal window, on any PC, and **Y** again returns to that tab. **🎮 Handheld screen** at the top does the same.
+
+It opens by itself when EMU Assistant is started from a drive that was deployed on this device before, and the device has a screen of up to 10 inches, or a touch screen and a gamepad. Change that under **⚙ Settings > General**, or start it with `EMUAssistant.exe --handheld`, for example from a Steam shortcut. Gamepads are read as Xbox controllers (XInput); start EMU Assistant through Steam to use another kind.
 
 ### 3. Bring saves back (handheld to main machine)
 
@@ -210,9 +266,17 @@ The original of every file it changes is kept in `EMUAssistant\play-orig` on the
 
 **Turning it off.** Press **Turn off…** in the Direct play window. The changed files get their originals back and the files Direct play created are deleted, so the drive is back as it was. Tick *Also remove the emulators downloaded for direct play* to delete those as well. Settings you changed in ES-DE or RetroArch *while playing from the drive* live in those same files and are lost; saves are kept.
 
-<img src="docs/images/direct-play-merge.png" alt="Export from a second PC to a Direct play drive: only ROMs and media are added, a different file of the same name is kept" width="900">
+<img src="docs/images/direct-play-merge.png" alt="Export from a second PC to a Direct play drive: its ROMs, media and a new console are added, a different file of the same name is kept" width="900">
 
-**Adding ROMs from other PCs.** Export from a second PC to a Direct play drive and EMU Assistant notices that the drive belongs to another machine. It then adds that PC's **ROMs and scraped media**, into the drive's own ROM and media folders, so ES-DE on the drive lists them, and the **emulators you tick** (see [Adding other emulators](#adding-other-emulators)). No ES-DE files, settings or gamelists are sent. Files already on the drive are never overwritten; a game with the same name but different content is kept and listed after Analyze. Nothing is deleted. The new consoles can be deployed from the drive like any others; their emulators show up in the Direct play report, ready to download if the drive doesn't have them. Added games appear unscraped until you scrape them in ES-DE.
+**Adding ROMs from other PCs.** Export from a second PC to a Direct play drive and EMU Assistant notices that the drive belongs to another machine. It then adds that PC's **ROMs and scraped media**, into the drive's own ROM and media folders, and the **emulators you tick** (see [Adding other emulators](#adding-other-emulators)). Apart from [new consoles](#new-consoles), no ES-DE files, settings or gamelists are sent. Files already on the drive are never overwritten; a game with the same name but different content is kept and listed after Analyze. Nothing is deleted. The new consoles can be deployed from the drive like any others; their emulators show up in the Direct play report, ready to download if the drive doesn't have them. Added games appear unscraped until you scrape them in ES-DE.
+
+<a id="new-consoles"></a>**New consoles.** ES-DE only lists a console it has an entry for. When you add games for a console of your own, one you set up in `ES-DE\custom_systems` and that the drive's ES-DE doesn't know, the side panel shows it under **New consoles**:
+
+- **Add the console to the drive** adds your entry to the drive's `custom_systems`, with the find rules of its emulators. Without it the games are copied but ES-DE on the drive doesn't show them. Entries that are there already are never changed.
+- **Add its theme art** copies the logo and artwork for that console into the themes the drive has too, where they are missing.
+- If none of its emulators is on the drive, a button takes yours along.
+
+The console stays when the drive's own machine exports again, and when Direct play is turned off. If that machine has a console of the same name, its version is used. An entry that only works on your PC (with a folder or program at a fixed place) can't be added; the panel says why.
 
 If the drive's own machine later exports with *Delete files missing from source* on, the ROMs other PCs added are in the delete list too; the confirmation names those PCs.
 
@@ -310,6 +374,7 @@ Preferences that stay the same from run to run are behind the **cog** in the top
 | General | Keep newer files at destination | on | Never overwrites a file that is newer at the destination, e.g. saves or configs changed on the handheld. Such files are listed after Analyze. |
 | General | Verify after copy | off | Re-reads every copied file and compares it byte for byte with the source. |
 | General | Check for EMU Assistant updates at startup | on | Looks for a newer release on GitHub when the program starts (see [Updating EMU Assistant itself](#updating-emu-assistant-itself)). |
+| General | Handheld screen | Automatic | When [the handheld screen](#the-handheld-screen) opens: *Automatic* (on a handheld, from a drive that was deployed there before), *Always* (from any drive another PC exported) or *Never*. |
 | Export / Deploy | Skip RetroArch cheats | on | Leaves out RetroArch's cheat database (tens of thousands of small files). |
 | Export / Deploy | Skip RetroArch thumbnails | on | Leaves out RetroArch's own menu thumbnails. ES-DE doesn't use them. |
 | Export | Copy EMUAssistant.exe to the drive | on | Puts the app on the drive, ready to deploy on the other machine. |
@@ -388,6 +453,11 @@ Emulators that live **outside** the ES-DE folder are still copied, to the same p
   E:\EMUAssistant.exe --play [E:\]
   ```
   This applies the Direct play changes again if an export replaced any, then starts ES-DE from the drive. The folder defaults to the one the exe is in. The exit code is 0 when ES-DE started, and 2 when it didn't (no package there, or Direct play is off).
+- **Open the handheld screen** (for a shortcut in Steam):
+  ```
+  EMUAssistant.exe --handheld [E:\]
+  ```
+  Without a folder it uses the drive the exe is on, or looks for a drive with an export.
 - **Check for updates without the GUI:**
   ```
   EMUAssistant.exe --check-updates "D:\Emulation\ES-DE"
@@ -396,7 +466,7 @@ Emulators that live **outside** the ES-DE folder are still copied, to the same p
   ```
   EMUAssistant.exe --export [--profile "ROG Ally"] [--dest E:\] ["D:\Emulation\ES-DE"]
   ```
-  This exports the selection you last used in the window, or the profile's, to its destination. It copies only and never deletes anything on the drive, even if *Delete files missing from source* was on. On a [Direct play](#4-direct-play-run-es-de-straight-from-the-drive) drive set up by another PC it adds only this PC's ROMs and media, and the emulators you ticked that the drive lacks. The exit code is 0 when it finished, 1 when some files failed, and 2 when it didn't start (no such profile, the drive isn't plugged in, not enough space). Each run writes a log to `%APPDATA%\EMUAssistant\logs` (the last 10 are kept).
+  This exports the selection you last used in the window, or the profile's, to its destination. It copies only and never deletes anything on the drive, even if *Delete files missing from source* was on. On a [Direct play](#4-direct-play-run-es-de-straight-from-the-drive) drive set up by another PC it adds only this PC's ROMs and media, its new consoles, and the emulators you ticked that the drive lacks. A selection [chosen by rules](#filling-the-drive-by-rules) is worked out again first. The exit code is 0 when it finished, 1 when some files failed, and 2 when it didn't start (no such profile, the drive isn't plugged in, not enough space, or the games your rules always take don't fit). Each run writes a log to `%APPDATA%\EMUAssistant\logs` (the last 10 are kept).
   To run it every night with Windows Task Scheduler: `schtasks /create /tn "EMU Assistant export" /sc daily /st 03:00 /tr "\"C:\Tools\EMUAssistant.exe\" --export --profile \"ROG Ally\""`.
 - **An update says the download doesn't contain the program:** the project changed its file names. Open **⚙ Settings > Update sources** and adjust the file pattern.
 - Your last ES-DE folder, destination, selection, profiles and settings are remembered in `%APPDATA%\EMUAssistant\config.json`. Settings from earlier versions (`%APPDATA%\EMU Assistant`) are picked up automatically. To keep them somewhere else (for a test, or a portable setup), set the environment variable `EMUASSISTANT_CONFIG_DIR` to a folder.
@@ -422,20 +492,30 @@ cargo test
 
 ```
 src/
-  main.rs            entry point, window setup, --dump, --check-updates, --export, --play
+  main.rs            entry point, window setup, --dump, --check-updates, --export, --play,
+                     --handheld
   ui/                egui interface: mod.rs (state and jobs), one file per screen and window
-                     (play_view.rs: the Direct play window)
+                     (play_view.rs: the Direct play window; handheld.rs: what the handheld
+                     screen does, handheld_view.rs: what runs behind it, and
+                     handheld_main.rs, _screens.rs, _list.rs: how it looks)
   select.rs          default selections, emulators that go along, sizes, space checks
   export.rs          an export run (window and --export), also adding ROMs to a Direct play drive
   bringback.rs       finding and copying saves back, with their backup
   extras.rs          emulators the drive lacks, and registering them with the drive's ES-DE
+  consoles.rs        custom consoles the drive's ES-DE lacks, with their theme art
+  fill.rs            choosing games by rules
+  dropped.rs         games on the drive that are no longer selected, and removing them
+  gamepad.rs         gamepad input for the handheld screen (XInput)
+  here.rs            what the destination has already, for the sizes on that screen
+  device.rs          screen size, touch and battery of this machine
   play.rs            Direct play: drive check, enable / turn off, the list of changed files,
                      what Deploy reads instead
   gauge.rs           fuel-can widget
   gauge_geom.rs      liquid-surface geometry for the can sprites
   scan.rs            reads an ES-DE install into systems / emulators / groups
   games.rs           splits a system folder into games, matches updates/DLC to them
-  esde/              parsers for es_settings, es_systems, es_find_rules, gamelist.xml
+  esde/              parsers for es_settings, es_systems, es_find_rules, gamelist.xml and
+                     custom collections
   plan.rs            selection -> copy groups -> diff against destination (export, deploy with the
                      Direct play overlay, merge of another PC's ROMs)
   sync.rs            copying (atomic .part + rename, mtime, verify, delete)

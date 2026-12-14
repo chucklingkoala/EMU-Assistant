@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::esde::systems::Command;
 use crate::paths::eq_ci;
 use crate::plan::Selection;
 use crate::scan::Catalog;
@@ -53,7 +54,7 @@ pub struct Touched {
     pub written: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Manifest {
     pub format: u32,
     pub tool_version: String,
@@ -74,6 +75,29 @@ pub struct Manifest {
     /// Emulators another machine started to add and that aren't complete yet.
     #[serde(default)]
     pub adding: BTreeSet<String>,
+    /// What other machines added to the custom files of the drive's ES-DE: consoles by
+    /// system name, find rules by emulator (the `<emulator>` element), launch commands.
+    /// An export from the drive's own machine replaces those files; this puts them back.
+    #[serde(default)]
+    pub added_systems: BTreeMap<String, AddedSystem>,
+    #[serde(default)]
+    pub added_rules: BTreeMap<String, String>,
+    #[serde(default)]
+    pub added_commands: Vec<AddedCommand>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct AddedSystem {
+    /// The machine that added it.
+    pub machine: String,
+    /// The `<system>` element.
+    pub block: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct AddedCommand {
+    pub system: String,
+    pub command: Command,
 }
 
 pub fn path(root: &Path) -> PathBuf {
@@ -128,13 +152,12 @@ fn now() -> u64 {
 /// from the same ES-DE folder), so repeated exports of different systems accumulate.
 /// With a `profile`, the selection is recorded under that name too.
 pub fn for_export(existing: Option<Manifest>, cat: &Catalog, sel: &Selection, profile: Option<&str>) -> Manifest {
-    let (mut base, mut profiles, play, contributors, adding) = match existing {
-        Some(m) if eq_ci(&m.catalog.roots.es_root, &cat.roots.es_root) => (m.catalog, m.profiles, m.play, m.contributors, m.adding),
-        _ => (Catalog::default(), BTreeMap::new(), None, BTreeMap::new(), BTreeSet::new()),
-    };
+    // everything but the catalog stays as it is on a drive from the same ES-DE folder
+    let mut m = existing.filter(|m| eq_ci(&m.catalog.roots.es_root, &cat.roots.es_root)).unwrap_or_default();
     if let Some(name) = profile {
-        profiles.insert(name.to_string(), sel.clone());
+        m.profiles.insert(name.to_string(), sel.clone());
     }
+    let base = &mut m.catalog;
     base.roots = cat.roots.clone();
     base.warnings.clear();
 
@@ -176,11 +199,7 @@ pub fn for_export(existing: Option<Manifest>, cat: &Catalog, sel: &Selection, pr
         source_machine: std::env::var("COMPUTERNAME").unwrap_or_default(),
         updated_unix: now(),
         complete: false,
-        catalog: base,
-        profiles,
-        play,
-        contributors,
-        adding,
+        ..m
     }
 }
 
@@ -283,7 +302,7 @@ mod tests {
         assert_eq!((back.catalog.systems.len(), back.profiles.len()), (2, 2));
         // a manifest written before profiles still reads
         let mut old: serde_json::Value = serde_json::to_value(&back).unwrap();
-        for field in ["profiles", "play", "contributors", "adding"] {
+        for field in ["profiles", "play", "contributors", "adding", "added_systems", "added_rules", "added_commands"] {
             old.as_object_mut().unwrap().remove(field);
         }
         let old = serde_json::from_value::<Manifest>(old).unwrap();

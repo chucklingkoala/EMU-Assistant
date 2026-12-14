@@ -1,5 +1,6 @@
 //! `es_systems.xml`: game system definitions (bundled, optionally overridden by custom_systems).
 
+use std::ops::Range;
 use std::path::Path;
 
 use anyhow::{bail, Result};
@@ -20,6 +21,8 @@ pub struct SystemDef {
     pub name: String,
     pub fullname: String,
     pub path: String,
+    /// The folder of this system's art in a theme; empty when not given.
+    pub theme: String,
     pub commands: Vec<Command>,
 }
 
@@ -47,6 +50,7 @@ pub fn parse(xml: &str) -> Result<Vec<SystemDef>> {
                         "name" => s.name = v,
                         "fullname" => s.fullname = v,
                         "path" => s.path = v,
+                        "theme" => s.theme = v,
                         "command" => s.commands.push(Command { label: label.clone(), text: v }),
                         _ => {}
                     }
@@ -89,6 +93,32 @@ pub fn load(es_root: &Path) -> Result<Vec<SystemDef>> {
         }
     }
     Ok(systems)
+}
+
+/// Where the `<system>` element called `name` is in `xml`.
+pub fn system_span(xml: &str, name: &str) -> Option<Range<usize>> {
+    let mut r = Reader::from_str(xml);
+    let (mut start, mut tag, mut found) = (0, String::new(), false);
+    loop {
+        match r.read_event().ok()? {
+            Event::Start(e) => {
+                tag = tag_name(&e);
+                if tag == "system" {
+                    start = xml.get(..r.buffer_position() as usize)?.rfind("<system")?;
+                    found = false;
+                }
+            }
+            Event::Text(t) if tag == "name" => found |= text(&t).trim() == name,
+            Event::End(e) => {
+                if found && e.name().as_ref() == b"system" {
+                    return Some(start..r.buffer_position() as usize);
+                }
+                tag.clear();
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
 }
 
 /// Extracts `XXX` from every `%EMULATOR_XXX%` in a launch command.

@@ -57,6 +57,10 @@ pub fn run(job: &Job, cancel: &AtomicBool, tx: &Sender<Event>) -> Report {
                             crate::extras::record(&mut m, job.cat, e);
                         }
                     }
+                    // the consoles first: their launch commands are what starts the emulators
+                    for l in crate::consoles::add(job.dest_root, &mut m, job.cat, job.sel) {
+                        log(l);
+                    }
                     for l in crate::extras::register(job.dest_root, &mut m, job.cat, &job.sel.emulators) {
                         log(l);
                     }
@@ -82,6 +86,9 @@ pub fn run(job: &Job, cancel: &AtomicBool, tx: &Sender<Event>) -> Report {
         for l in crate::play::reapply(job.dest_root, &mut m) {
             log(l);
         }
+    }
+    for l in crate::consoles::restore(job.dest_root, &mut m, &job.cat.roots.es_root) {
+        log(l);
     }
     if !report.cancelled && report.failed.is_empty() {
         for l in crate::extras::register(job.dest_root, &mut m, job.cat, &job.sel.emulators) {
@@ -144,20 +151,33 @@ pub fn headless(args: &Headless, mut cfg: crate::config::Config, out: &(dyn Fn(S
     out(format!("Scanning {}", es_root.display()));
     let cat = scan::scan(&es_root, &no, &mut |_| {}).map_err(|e| NotStarted(format!("scan failed: {e:#}")))?;
     let mut sel = select::export_selection(&cat, &cfg);
-    sel.emulators = select::effective_emus(&cat, &sel, &cfg.emu_override);
     // a direct-play drive set up by another machine only takes this machine's ROMs, and
     // ticked emulators it lacks
     let on_drive = manifest::load(&dest).ok().flatten();
     let owner = on_drive.as_ref().and_then(|m| crate::play::merge_owner(m, &cat.roots.es_root));
+    let mut consoles = Vec::new();
+    let mut added = None;
     if let (Some(m), Some((roots, _))) = (&on_drive, &owner) {
-        let state = crate::extras::drive_state(&cat, &crate::paths::mirror(&dest, &roots.es_root), &m.adding);
-        sel.emulators = select::added_emus(&cat, &cfg.emu_override, &state);
+        let drive_es = crate::paths::mirror(&dest, &roots.es_root);
+        let state = crate::extras::drive_state(&cat, &drive_es, &m.adding);
+        consoles = crate::consoles::new_consoles(&cat, &drive_es, m, &state);
+        added = Some(select::added_emus(&cat, &cfg.emu_override, &state));
     }
+    if let Some(rules) = &cfg.rules {
+        let r = select::fill_selection(&cat, &mut sel, &cfg.emu_override, added.as_ref(), rules);
+        out(format!("Choosing games: {}", rules.describe()));
+        out(r.summary());
+        if r.short.is_some() {
+            return fail("the games that always come along don't fit; change the rules in the window (Fill…)".into());
+        }
+    }
+    sel.emulators = added.unwrap_or_else(|| select::effective_emus(&cat, &sel, &cfg.emu_override));
     let (groups, mapper) = match &owner {
         Some((roots, machine)) => {
             out(format!("{} is a direct-play drive set up by {machine}: adding this machine's ROMs, media and ticked emulators it lacks", dest.display()));
-            let (g, warnings) = plan::merge_groups(&cat, &sel);
-            warnings.into_iter().for_each(|w| out(format!("Warning: {w}")));
+            let (mut g, warnings) = plan::merge_groups(&cat, &sel);
+            g.extend(crate::consoles::art_groups(&cat, &consoles, &sel));
+            warnings.into_iter().chain(crate::consoles::warnings(&consoles, &sel)).for_each(|w| out(format!("Warning: {w}")));
             (g, plan::Mapper::merge(&dest, &cat.roots, roots))
         }
         None => (plan::groups_for(&cat, &sel), plan::Mapper::Export { dest_root: dest.clone() }),

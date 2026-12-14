@@ -8,7 +8,7 @@ use crate::play::{EmuState, Level, Portable};
 pub(super) const DL_CORES: &str = "\u{1}cores";
 pub(super) const DL_ESDE: &str = "\u{1}es-de";
 
-fn level_color(l: Level) -> Color32 {
+pub(super) fn level_color(l: Level) -> Color32 {
     match l {
         Level::Ok => GOOD,
         Level::Fix => ACCENT,
@@ -21,7 +21,7 @@ impl App {
         normalize(Path::new(self.pkg_root.trim()))
     }
 
-    fn play_on(&self) -> bool {
+    pub(super) fn play_on(&self) -> bool {
         self.manifest.as_ref().is_some_and(|m| m.play.is_some())
     }
 
@@ -70,7 +70,7 @@ impl App {
         self.begin_copy_job(rx, cancel, After::PlayChanged, status);
     }
 
-    fn start_play_enable(&mut self) {
+    pub(super) fn start_play_enable(&mut self) {
         let opts = play::Options { make_portable: self.play_portable.clone() };
         self.play_job("Enabling direct play…", move |pkg, m| match play::enable(pkg, m, &opts) {
             Ok(lines) => (lines, Vec::new()),
@@ -78,7 +78,7 @@ impl App {
         });
     }
 
-    fn start_play_disable(&mut self) {
+    pub(super) fn start_play_disable(&mut self) {
         let remove = self.play_remove_added;
         self.play_job("Turning direct play off…", move |pkg, m| {
             let lines = play::disable(pkg, m, remove);
@@ -87,7 +87,7 @@ impl App {
         });
     }
 
-    fn start_play_download(&mut self) {
+    pub(super) fn start_play_download(&mut self) {
         let (Some(report), Some(mut m)) = (self.play_report.clone(), self.manifest.clone()) else { return };
         let pkg = self.pkg_path();
         let ticks = self.play_download.clone();
@@ -183,8 +183,9 @@ impl App {
         self.begin_copy_job(rx, cancel, After::PlayChanged, "Downloading…");
     }
 
-    fn start_es_de(&mut self) {
-        let Some(mut m) = self.manifest.clone() else { return };
+    /// False when it didn't start; the status line says why.
+    pub(super) fn start_es_de(&mut self) -> bool {
+        let Some(mut m) = self.manifest.clone() else { return false };
         match play::launch(&self.pkg_path(), &mut m) {
             Ok(lines) => {
                 for l in lines {
@@ -192,8 +193,12 @@ impl App {
                 }
                 self.status = "ES-DE started from the drive".into();
                 self.manifest = Some(m);
+                true
             }
-            Err(e) => self.status = format!("Could not start ES-DE: {e:#}"),
+            Err(e) => {
+                self.status = format!("Could not start ES-DE: {e:#}");
+                false
+            }
         }
     }
 
