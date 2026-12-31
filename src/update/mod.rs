@@ -1203,7 +1203,13 @@ mod tests {
     fn knows_versions_without_properties_and_after_a_self_update() {
         let tmp = tempfile::tempdir().unwrap();
         let exe = tmp.path().join("eglantine.exe");
-        let write = |tag: &str, date: &str| fs::write(&exe, format!("MZ\0{tag}\0Eglantine\0{date}\0")).unwrap();
+        // Two builds of one size written within a clock tick would look unchanged to the version cache.
+        let modified = std::cell::Cell::new(1_700_000_000);
+        let write = |tag: &str, date: &str| {
+            fs::write(&exe, format!("MZ\0{tag}\0Eglantine\0{date}\0")).unwrap();
+            modified.set(modified.get() + 60);
+            filetime::set_file_mtime(&exe, FileTime::from_unix_time(modified.get(), 0)).unwrap();
+        };
         let p = Program { id: "EGLANTINE".into(), dir: tmp.path().into(), exe: exe.clone() };
         let rel = Release { version: "1.0.1".into(), published: "2026-12-11T13:54:10Z".into(), asset_name: "eglantine-windows-x86_64.zip".into(), ..Default::default() };
         write("daily-20261206", "2026-12-06T15:54:18Z");
