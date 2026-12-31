@@ -61,6 +61,10 @@ Copies are **incremental and resumable**. Files that are already up to date are 
 - **Scheduled syncs:** `EMUAssistant.exe --export` copies the saved selection without opening the window (see [Tips & troubleshooting](#tips--troubleshooting)).
 - **A single small `.exe`** with no installer and no runtime. It remembers your last selection.
 
+## Android companion
+
+The [Android companion](android/README.md) is a prototype for browsing an NTFS USB drive and importing selected files in batches on the AYN Odin Pro. The instructions below cover the Windows application.
+
 ## Requirements
 
 - Windows 10 or 11 on both machines.
