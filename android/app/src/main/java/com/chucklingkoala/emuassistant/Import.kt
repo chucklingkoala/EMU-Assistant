@@ -2,7 +2,6 @@ package com.chucklingkoala.emuassistant
 
 import android.net.Uri
 import android.content.Context
-import android.os.Environment
 import com.chucklingkoala.emuassistant.usb.NtfsVolume
 import java.io.OutputStream
 import java.io.InputStream
@@ -47,19 +46,17 @@ internal fun copyVerified(
 
 internal fun importFile(
     context: Context, volume: NtfsVolume, path: String, testOnly: Boolean = false,
-    tree: Uri? = null, relative: String = path.substringAfterLast('/'),
+    tree: Uri? = null, card: String? = null, relative: String = path.substringAfterLast('/'),
     planned: Long = volume.size(path),
     progress: (Long, Boolean) -> Unit
 ): String {
     val name = path.substringAfterLast('/')
     require(name.isNotBlank() && !name.startsWith('.') && name.none { it.isISOControl() || it in "\\:" })
+    requireSpace(planned, freeSpace(context, card))
     val resolver = context.contentResolver
     val staged = stageFile(resolver, tree, relative)
     val uri = staged.uri
     try {
-        val available = if (tree != null) planned else
-            (Environment.getExternalStorageDirectory().usableSpace - 64L * 1024 * 1024).coerceAtLeast(0)
-        check(planned <= available) { "Insufficient space in Downloads." }
         val result = copyVerified(planned, { checkNotNull(resolver.openOutputStream(uri)) },
             { checkNotNull(resolver.openInputStream(uri)) }, { volume.copy(path, it, planned) }, progress)
         if (testOnly) discard(resolver, uri, tree != null) else staged.publish()

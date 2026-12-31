@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chucklingkoala.emuassistant.usb.Entry
@@ -19,6 +20,12 @@ fun DriveBrowser(model: ProbeModel, entries: List<Entry>) {
     val up = { model.select(folder.substringBeforeLast('/', "")) }
     var systems by remember { mutableStateOf(false) }
     val selected = model.selected
+    // A screen timeout can interrupt a long transfer. Release the screen as soon as copying ends.
+    val view = LocalView.current
+    DisposableEffect(view, model.copying) {
+        view.keepScreenOn = model.copying
+        onDispose { view.keepScreenOn = false }
+    }
     BackHandler {
         if (!model.working) {
             if (folder.isEmpty()) model.closeDrive() else up()
@@ -42,6 +49,8 @@ fun DriveBrowser(model: ProbeModel, entries: List<Entry>) {
         )
     }
     model.preview?.let { batch ->
+        val free = model.previewSpace
+        val short = spaceShortage(batch.bytes, free)
         AlertDialog(
             onDismissRequest = model::dismissPreview,
             title = { Text("${batch.items.size} files · ${formatBytes(batch.bytes)}") },
@@ -49,6 +58,11 @@ fun DriveBrowser(model: ProbeModel, entries: List<Entry>) {
                 LazyColumn(Modifier.heightIn(max = 260.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         Text("Save to ${model.destinationLabel}", color = MaterialTheme.colorScheme.primary)
+                        if (short > 0) {
+                            Text("Not enough space · ${formatBytes(free ?: 0)} free. Free up ${formatBytes(short)} more.",
+                                color = MaterialTheme.colorScheme.error)
+                        } else Text(if (free == null) "Free space unknown · check the destination before copying."
+                            else "${formatBytes(free)} free")
                         if (batch.items.any { it.relative.startsWith("psp/") }) {
                             if (model.destination == null) Text("Downloads is selected. For ES-DE, choose its ROM root before importing.")
                         }
@@ -69,7 +83,7 @@ fun DriveBrowser(model: ProbeModel, entries: List<Entry>) {
                 }
             },
             confirmButton = {
-                Button(onClick = model::confirmCopy, enabled = !model.working) { Text("Copy and verify") }
+                Button(onClick = model::confirmCopy, enabled = !model.working && short == 0L) { Text("Copy and verify") }
             },
             dismissButton = { TextButton(onClick = model::dismissPreview) { Text("Back") } }
         )

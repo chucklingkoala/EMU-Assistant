@@ -1,6 +1,6 @@
 # EMU Assistant for Android
 
-**0.1.0-dev9 · ARM64 · Android 10 or newer**
+**0.1.0-dev10 · ARM64 · Android 10 or newer**
 
 Copy games from a Windows EMU Assistant export to your handheld and install missing emulators from official downloads or APKs on the same USB drive. The app reads NTFS directly through Android USB Host without root. It leaves the USB source read-only and verifies each local copy with SHA-256. Android asks you to confirm each emulator installation.
 
@@ -81,7 +81,7 @@ The app reports when no portable card is visible and leaves the card's storage m
 3. Tap **Refresh devices** if necessary, then **Open drive** and approve USB access.
 4. If **Interface busy** appears, use **Try exclusive access** only when the drive is unmounted and idle. This can disconnect Android's storage driver. Interrupting a mounted drive risks data loss. If unsure, cancel.
 5. Tap **Consoles** to browse systems from a complete format-1 export at `EMUAssistant/manifest.json`. You can also browse folders manually. Tick files across as many folders as needed. For multi-file games, select every required track, disc and playlist.
-6. Tap **Review** to check the destination, relative paths and total size. Tap **Copy and verify** and keep the app in the foreground. Progress, speed and estimated time include copying and reading the saved files back.
+6. Tap **Review** to check the destination, relative paths, total size and free space. **Copy and verify** is unavailable if the batch does not fit. Tap it and keep the app in the foreground. The screen stays on while copying, but the power button still turns it off. Progress, speed and estimated time include copying and reading the saved files back.
 7. Tap **Close drive**. Wait for **Read complete** or **Stopped** and **Log saved on device** before unplugging. Open the saved game in your emulator and grant it access to the local folder if prompted.
 
 The app preserves paths relative to the export's ROM root. Files outside that root keep their drive-relative paths. Each file becomes visible under its final name after the incoming stream and destination hashes match. **Cancel copy** keeps verified files and attempts to remove the current temporary file. Transfers cannot resume partway through a file.
@@ -105,7 +105,7 @@ Dev9 downloaded and verified Azahar vanilla from GitHub and RetroArch ARM64 from
 
 **Still to verify on the Odin** are a multi-file batch, writing games to the portable card, staging APKs from USB and launching a copied PSP game through ES-DE. The 51 systems above refer to export browsing. Emulator suggestions cover the [19 folder names](#supported-system-folders) listed above.
 
-## Dev9 test checklist
+## Dev10 test checklist
 
 | Check | Expected result |
 |---|---|
@@ -119,6 +119,8 @@ Dev9 downloaded and verified Azahar vanilla from GitHub and RetroArch ARM64 from
 | Choose an empty Downloads subfolder through the system picker | **Save to** shows the selected folder. A small file copies there and opens after disconnecting. |
 | Select a small game from each of two consoles in one batch | **Review** shows both paths and the combined size. The log contains two verified digests and a single batch completion time. |
 | Repeat in a portable microSD folder | Files appear in the selected tree. A repeat import stops without replacing the existing file. |
+| Copy for longer than the screen timeout without touching the device | The screen stays on until the batch ends, then times out normally. |
+| Select more than the portable card can hold | **Review** shows the shortfall and **Copy and verify** is unavailable. Nothing is written. |
 | Cancel during the second file | The first file remains verified. The second stays selected and no partial file appears under its final name. |
 | Compare with Windows | Run `Get-FileHash -Algorithm SHA256` on the original file and compare the digest with the logged value. |
 
@@ -147,6 +149,7 @@ The debug app records UTC timestamps, device and USB details, retries, transfer 
 | No storage device | Check the data cable, enclosure and power. Try a powered hub if the drive disconnects during reads. |
 | Exclusive retry blocked | Android reports another active or uncertain secondary volume. Only the selected card observed mounted before USB attachment can be excluded from this check. |
 | UAS only | The prototype requires SCSI Bulk-Only Transport. Try a compatible USB bridge. |
+| Not enough space | Free up the amount shown or choose another destination. The app keeps 64 MiB free. |
 | Stalled or incomplete read | Save the report, check power and reconnect. The app does not reset the device. |
 | Unknown filesystem | The sector was readable but the signature was unrecognised. Check the partition format on Windows. |
 | No console list | Check that the export completed and contains a supported manifest. Manual browsing remains available. |

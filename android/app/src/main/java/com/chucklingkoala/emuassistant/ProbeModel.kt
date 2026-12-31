@@ -57,6 +57,8 @@ class ProbeModel(private val app: Application) : AndroidViewModel(app) {
         private set
     internal var preview by mutableStateOf<Batch?>(null)
         private set
+    var previewSpace by mutableStateOf<Long?>(null)
+        private set
     var progress by mutableStateOf(0f)
         private set
     var destination by mutableStateOf<Uri?>(null)
@@ -390,10 +392,13 @@ class ProbeModel(private val app: Application) : AndroidViewModel(app) {
                     transfer(volume, request.plan)
                 } else if (request.paths.isNotEmpty()) {
                     val batch = planBatch(request.paths, romFolder, pspSource, volume::size)
+                    val free = freeSpace(app, selectedCard)
                     withContext(Dispatchers.Main) {
                         useOfflineApks = false
                         status = "${batch.items.size} selected · ${formatBytes(batch.bytes)}"
-                        addLine("Selection · $status · files ≥4 GiB: ${batch.items.count { it.bytes >= GIB4 }}")
+                        addLine("Selection · $status · files ≥4 GiB: ${batch.items.count { it.bytes >= GIB4 }}" +
+                            " · free: ${free?.let(::formatBytes) ?: "unknown"}")
+                        previewSpace = free
                         preview = batch
                     }
                 } else {
@@ -424,13 +429,16 @@ class ProbeModel(private val app: Application) : AndroidViewModel(app) {
         var completed = 0L
         var next = 0L
         val tree = destination
+        val card = selectedCard
         val count = batch.items.size
         withContext(Dispatchers.Main) {
             addLine("Batch · $count files · ${batch.bytes} bytes · " + if (tree == null) "Downloads" else "chosen folder")
         }
+        // Check the whole batch first so a full card stops it before anything is written.
+        requireSpace(batch.bytes, freeSpace(app, card))
         batch.items.forEachIndexed { index, pick ->
             check(!stopCopy && job.isActive) { "Copy cancelled." }
-            val result = importFile(app, volume, pick.source, tree = tree,
+            val result = importFile(app, volume, pick.source, tree = tree, card = card,
                 relative = pick.relative, planned = pick.bytes) { bytes, verify ->
                 check(!stopCopy && job.isActive) { "Copy cancelled." }
                 val now = SystemClock.elapsedRealtime()

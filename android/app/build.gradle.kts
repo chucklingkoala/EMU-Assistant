@@ -17,8 +17,8 @@ android {
         applicationId = "com.chucklingkoala.emuassistant"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.1.0-dev9"
+        versionCode = 10
+        versionName = "0.1.0-dev10"
     }
 
     buildFeatures {

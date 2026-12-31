@@ -2,11 +2,37 @@ package com.chucklingkoala.emuassistant
 
 import android.content.ContentResolver
 import android.content.ContentValues
+import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract as Docs
 import android.provider.MediaStore
 import java.util.UUID
+
+private const val SPACE_RESERVE = 64L * 1024 * 1024
+
+/** Bytes missing for a copy that leaves a small reserve. Unknown free space never blocks a copy. */
+internal fun spaceShortage(needed: Long, free: Long?): Long =
+    if (free == null) 0 else (needed - (free - SPACE_RESERVE).coerceAtLeast(0)).coerceAtLeast(0)
+
+/** Free bytes on the selected card, or on shared internal storage when [card] is null. Null if unknown. */
+internal fun freeSpace(context: Context, card: String?): Long? {
+    val directory = if (card == null) Environment.getExternalStorageDirectory() else {
+        // Folder grants carry no capacity. The app's own directory on the same volume does.
+        val storage = context.getSystemService(StorageManager::class.java)
+        context.getExternalFilesDirs(null).filterNotNull().firstOrNull {
+            storage?.getStorageVolume(it)?.uuid.equals(card, true)
+        }
+    }
+    // A volume that cannot be read reports zero for its total size too.
+    return directory?.takeIf { it.totalSpace > 0 }?.usableSpace
+}
+
+internal fun requireSpace(needed: Long, free: Long?) {
+    val short = spaceShortage(needed, free)
+    check(short == 0L) { "Not enough space at the destination. Free up ${formatBytes(short)} more." }
+}
 
 internal class PendingFile(val uri: Uri, val publish: () -> Unit)
 

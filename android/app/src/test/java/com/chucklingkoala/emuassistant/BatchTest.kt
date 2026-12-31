@@ -20,6 +20,16 @@ class BatchTest {
         assertThrows(ArithmeticException::class.java) { planBatch(listOf("a", "b"), null) { Long.MAX_VALUE } }
     }
 
+    @Test fun fullDestinationIsRejectedButUnknownSpaceIsNot() {
+        val reserve = 64L * 1024 * 1024
+        assertEquals(0L, spaceShortage(GIB4, GIB4 + reserve))
+        assertEquals(1L, spaceShortage(GIB4 + 1, GIB4 + reserve))
+        assertEquals(GIB4, spaceShortage(GIB4, reserve - 1))
+        assertEquals(0L, spaceShortage(GIB4, null))
+        requireSpace(GIB4, null)
+        assertThrows(IllegalStateException::class.java) { requireSpace(GIB4, GIB4) }
+    }
+
     @Test fun progressIncludesVerificationAndUsesLongByteCounts() {
         val half = measure(GIB4, 0, GIB4, GIB4, false, 64000)
         assertEquals(0.5f, half.fraction)
