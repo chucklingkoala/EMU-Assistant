@@ -5,8 +5,9 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 
-data class Entry(val name: String, val directory: Boolean)
-data class Console(val name: String, val title: String, val path: String)
+data class Entry(val name: String, val directory: Boolean, val size: Long = 0)
+data class Console(val name: String, val title: String, val path: String, val gamelist: String? = null,
+                   val media: String? = null, val files: Long = 0, val bytes: Long = 0)
 data class ExportInfo(val complete: Boolean, val systems: Int, val romFolder: String?, val consoles: List<Console>)
 
 class NtfsVolume internal constructor(private val disk: Disk, private val partition: Partition) {
@@ -44,7 +45,7 @@ class NtfsVolume internal constructor(private val disk: Disk, private val partit
         val json = JSONArray(access(length, path, -1, null))
         return List(json.length()) { i ->
             val item = json.getJSONObject(i)
-            Entry(item.getString("name"), item.getBoolean("dir"))
+            Entry(item.getString("name"), item.getBoolean("dir"), item.optLong("size"))
         }.sortedByDescending { it.directory }
     }
 
@@ -73,7 +74,9 @@ class NtfsVolume internal constructor(private val disk: Disk, private val partit
             val system = systems.getJSONObject(i)
             val path = mirrorPath(system.optString("rom_dir")) ?: return@mapNotNull null
             val name = system.optString("name").ifBlank { path.substringAfterLast('/') }
-            Console(name, system.optString("fullname").ifBlank { name }, path)
+            Console(name, system.optString("fullname").ifBlank { name }, path,
+                mirrorPath(system.optString("gamelist_dir")), mirrorPath(system.optString("media_dir")),
+                system.optLong("rom_files"), system.optLong("rom_bytes"))
         }.distinctBy { it.path.lowercase() }.sortedBy { it.title.lowercase() }
         return ExportInfo(complete, systems.length(), romFolder, consoles)
     }

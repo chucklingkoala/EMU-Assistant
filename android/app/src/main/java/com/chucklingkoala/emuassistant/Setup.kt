@@ -32,29 +32,28 @@ internal fun pspRelative(path: String, pspRoot: String?): String? {
     return "psp/" + path.drop(pspRoot.length + 1)
 }
 
-internal fun setupSteps(es: Boolean, psp: Boolean, folder: Boolean, images: Int): String = when {
-    !es -> "Install ES-DE for Android."
-    !psp -> "Install PPSSPP to play PSP games."
-    !folder -> "Choose the same ROM root as ES-DE, one level above psp."
-    images == 0 -> "Import a PSP game using Open drive → PSP."
-    else -> "Use Browse in PPSSPP to allow the psp folder. In ES-DE choose PPSSPP (Standalone) for PSP."
-}
+/** What Android and ES-DE leave to the user before PSP games start from ES-DE. */
+internal fun pspSteps(installed: Boolean, images: Int): String? = if (!installed || images == 0) null else
+    "PSP games: open PPSSPP once and use Browse to allow the psp folder. In ES-DE, under Other settings, Alternative emulators, choose PPSSPP (Standalone)."
+
+internal enum class Slot(val key: String) { ROMS("rom"), MEDIA("media"), ES_DE("esde") }
 
 internal class FolderStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
     private val resolver = context.contentResolver
     private val access = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
-    fun get(media: Boolean): Uri? = prefs.getString(if (media) "media" else "rom", null)?.let(Uri::parse)
+    fun get(slot: Slot): Uri? = prefs.getString(slot.key, null)?.let(Uri::parse)
 
-    fun save(media: Boolean, uri: Uri?) {
-        val old = get(media)
+    fun save(slot: Slot, uri: Uri?) {
+        val old = get(slot)
+        val others = Slot.entries.filter { it != slot }.mapNotNull(::get)
         if (uri != null) {
-            require(uri != get(!media)) { "Choose separate ROM and media folders." }
+            require(uri !in others) { "Choose a separate folder for this." }
             resolver.takePersistableUriPermission(uri, access)
         }
-        prefs.edit().putString(if (media) "media" else "rom", uri?.toString()).apply()
-        if (old != null && old != uri && old != get(!media)) {
+        prefs.edit().putString(slot.key, uri?.toString()).apply()
+        if (old != null && old != uri && old !in others) {
             runCatching { resolver.releasePersistableUriPermission(old, access) }
         }
     }
@@ -63,10 +62,13 @@ internal class FolderStore(private val context: Context) {
         it.uri == uri && it.isReadPermission && it.isWritePermission
     }
 
-    fun initial(media: Boolean, cards: Set<String>): Uri? {
-        get(media)?.let { return it }
-        val id = if (media) "primary:ES-DE/downloaded_media" else
-            cards.singleOrNull()?.let { "$it:_EMU" } ?: return null
+    fun initial(slot: Slot, cards: Set<String>): Uri? {
+        get(slot)?.let { return it }
+        val id = when (slot) {
+            Slot.ES_DE -> "primary:ES-DE"
+            Slot.MEDIA -> "primary:ES-DE/downloaded_media"
+            Slot.ROMS -> cards.singleOrNull()?.let { "$it:_EMU" } ?: return null
+        }
         return Docs.buildDocumentUri("com.android.externalstorage.documents", id)
     }
 

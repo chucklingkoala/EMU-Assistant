@@ -285,7 +285,7 @@ pub(super) fn space_bar(ui: &mut egui::Ui, r: &TankReading) {
         let x = |v: f64| rect.left() + rect.width() * (v / total).clamp(0.0, 1.0) as f32;
         egui::Rect::from_min_max(egui::pos2(x(from), rect.top()), egui::pos2(x(to), rect.bottom()))
     };
-    p.rect_filled(part(0.0, r.used as f64), 4.0, Color32::from_rgb(0x6a, 0x70, 0x8c));
+    p.rect_filled(part(0.0, r.used as f64), 4.0, USED);
     if r.sync > 0 {
         let mut add = part(r.used as f64, after as f64);
         // a small addition still shows

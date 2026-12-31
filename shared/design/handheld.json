@@ -1,0 +1,17 @@
+{
+  "colors": {
+    "base": "#1A1C28",
+    "deep": "#12131C",
+    "faint": "#202333",
+    "widget": "#262A3D",
+    "active": "#3A4060",
+    "purple": "#8B5CF6",
+    "blue": "#5B8DEF",
+    "accent": "#3DDBE8",
+    "text": "#D8DCEC",
+    "warn": "#F5B942",
+    "bad": "#F0616D",
+    "good": "#4ADE80",
+    "used": "#6A708C"
+  }
+}

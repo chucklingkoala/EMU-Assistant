@@ -74,7 +74,8 @@ fn access<T: Read + Seek>(
         }
         let Ok(name) = key.name().to_string() else { continue; };
         if !safe(&name) || name.starts_with('$') { continue; }
-        entries.push(json!({"name": name, "dir": key.is_directory()}));
+        // The size in the index is only for display. Copies ask for the real one.
+        entries.push(json!({"name": name, "dir": key.is_directory(), "size": key.data_size()}));
     }
     Ok(serde_json::to_string(&entries)?)
 }
@@ -100,6 +101,8 @@ mod tests {
         let mut disk = std::fs::File::open(std::env::var("NTFS_TEST_IMAGE")?)?;
         let root = inspect(&mut disk, "", None, |_, _| Ok(()))?;
         assert!(root.contains("many_subdirs"));
+        let root: Vec<serde_json::Value> = serde_json::from_str(&root)?;
+        assert!(root.iter().any(|e| e["name"] == "1000-bytes-file" && e["size"] == 1000));
         let list = inspect(&mut disk, "MANY_subdirs", None, |_, _| Ok(()))?;
         assert_eq!(serde_json::from_str::<Vec<serde_json::Value>>(&list)?.len(), 512);
         for (name, count) in [("file-with-12345", 1), ("1000-bytes-file", 200)] {

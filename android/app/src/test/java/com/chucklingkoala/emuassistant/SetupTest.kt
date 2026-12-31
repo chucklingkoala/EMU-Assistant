@@ -5,11 +5,9 @@ import org.junit.Test
 
 class SetupTest {
     @Test fun setupDistinguishesMissingAppsFolderAndGames() {
-        assertTrue(setupSteps(false, true, true, 1).contains("Install ES-DE"))
-        assertTrue(setupSteps(true, false, true, 1).contains("Install PPSSPP"))
-        assertTrue(setupSteps(true, true, false, 0).contains("ROM root"))
-        assertTrue(setupSteps(true, true, true, 0).contains("Import"))
-        assertTrue(setupSteps(true, true, true, 1).contains("Browse"))
+        assertNull(pspSteps(false, 1))
+        assertNull(pspSteps(true, 0))
+        assertTrue(pspSteps(true, 1)!!.contains("Browse"))
     }
 
     @Test fun mapsOnlyTheManifestPspDirectory() {

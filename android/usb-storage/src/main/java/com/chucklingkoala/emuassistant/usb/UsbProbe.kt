@@ -66,14 +66,18 @@ suspend fun probe(manager: UsbManager, device: UsbDevice, exclusive: StorageMana
             }
             val disk = BulkDisk(object : BulkPipe {
                 override fun sendCommand(packet: ByteArray) {
-                    check(connection.bulkTransfer(output, packet, packet.size, 4000) == packet.size) {
-                        "USB command transfer failed. Check the connection and power."
+                    if (connection.bulkTransfer(output, packet, packet.size, 4000) != packet.size) {
+                        throw TransferFailed("The drive did not take a command. Check the cable and power, then plug it in again.")
                     }
                 }
-                override fun receive(buffer: ByteArray): Int {
-                    val n = connection.bulkTransfer(input, buffer, buffer.size, 4000)
-                    check(n >= 0) { "USB read stalled, timed out or disconnected. Reconnect and retry." }
-                    return n
+                override fun receive(buffer: ByteArray) =
+                    receiveInParts(buffer) { offset, length -> connection.bulkTransfer(input, buffer, offset, length, 4000) }
+                override fun recover() {
+                    log("USB transfer failed · resetting the connection to the drive")
+                    // Bulk-Only Mass Storage Reset. Selecting the interface then clears both endpoints on both sides.
+                    check(connection.controlTransfer(0x21, 0xff, 0, iface.id, null, 0, 4000) >= 0 && connection.setInterface(iface)) {
+                        "The connection to the drive was lost. Plug it in again."
+                    }
                 }
             })
             log(String.format(Locale.ROOT, "%.2f GiB · %d bytes/sector · %d sectors",

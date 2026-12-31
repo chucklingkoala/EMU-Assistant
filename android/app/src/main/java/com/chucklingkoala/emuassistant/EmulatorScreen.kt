@@ -7,18 +7,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
 @Composable
-internal fun EmulatorScreen(model: ProbeModel) {
+internal fun EmulatorScreen(model: ProbeModel, keys: Keys, st: ListState) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var choice by remember { mutableStateOf<Emulator?>(null) }
@@ -77,79 +75,57 @@ internal fun EmulatorScreen(model: ProbeModel) {
         else finish("Install permission declined. You can retry later.")
     }
     BackHandler {
-        if (enabled) model.showEmulators = false else worker?.cancel()
+        when {
+            choice != null -> choice = null
+            !enabled -> worker?.cancel()
+            else -> model.flow.back()
+        }
     }
     choice?.let { item ->
         val cached = context.cachedApk(item).isFile
-        AlertDialog(
-            onDismissRequest = { choice = null },
-            title = { Text("Install ${item.name} ${item.version}?") },
-            text = {
-                Text("${item.source} · ${formatBytes(item.bytes)}\n${item.id}\n\n" +
-                    (if (cached) "Verify the cached APK." else "Download and verify the publisher’s APK.") +
-                    " Android may ask you to allow installs from EMU Assistant. Review the system prompt to complete installation.")
-            },
-            confirmButton = {
-                Button(onClick = {
-                    choice = null
-                    pendingId = item.id
-                    if (context.packageManager.canRequestPackageInstalls()) prepare(item)
-                    else runCatching {
-                        permission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            Uri.parse("package:${context.packageName}")))
-                    }.onFailure { finish("Install settings unavailable on this device.") }
-                }) { Text(if (cached) "Verify and install" else "Download and install") }
-            },
-            dismissButton = {
-                Row {
-                    if (!cached) TextButton(onClick = {
-                        choice = null
-                        pendingId = item.id
-                        prepare(item, cacheOnly = true)
-                    }) { Text("Download only") }
-                    TextButton(onClick = { choice = null }) { Text("Cancel") }
-                }
+        ButtonPage(keys) {
+            Say("Install ${item.name} ${item.version}?", Color.White, 22)
+            Say("${if (cached) "Already downloaded" else "From ${item.source}"}, ${formatBytes(item.bytes)}. ${item.label}.")
+            Say("${item.id}. EMU Assistant checks the file and its signature before Android asks you to confirm.", Look.GRAY, 13)
+            Big(if (cached) "Install" else "Download and install", "Android may ask you to allow installs from EMU Assistant") {
+                choice = null
+                pendingId = item.id
+                if (context.packageManager.canRequestPackageInstalls()) prepare(item)
+                else runCatching {
+                    permission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${context.packageName}")))
+                }.onFailure { finish("Install settings unavailable on this device.") }
             }
-        )
-    }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Emulators", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-            if (progress != null) TextButton(onClick = { worker?.cancel() }) { Text("Cancel") }
-            Button(enabled = enabled, onClick = { model.showEmulators = false }) { Text("Back") }
+            if (!cached) Big("Only download", "To install it later without a connection") {
+                choice = null
+                pendingId = item.id
+                prepare(item, cacheOnly = true)
+            }
+            Side { Small("Back") { choice = null } }
         }
-        Text(message.ifEmpty {
-            if (model.needed.isEmpty()) "Choose an emulator to install or open."
-            else "Suggested for imported games · " + model.needed.joinToString { it.name }
-        }, color = MaterialTheme.colorScheme.primary)
-        progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(catalog.sortedByDescending { it in model.needed }, key = { it.id }) { item ->
+        return
+    }
+    val items = catalog.sortedByDescending { it in model.needed }
+    ListPage(model, "Emulators", progress?.let { "${(it * 100).toInt()}%" }.orEmpty(), message.ifEmpty {
+        if (model.needed.isEmpty()) pspSteps(model.psp != null, model.pspCount ?: 0) ?: "Choose one to install or open it."
+        else "Needed for the games you copied: " + model.needed.joinToString { it.name }
+    }, Look.ACCENT, back = { if (enabled) model.flow.back() else worker?.cancel() }) {
+        progress?.let { LinearProgressIndicator({ it }, Modifier.fillMaxWidth().padding(bottom = 6.dp), color = Look.PURPLE, trackColor = Look.DEEP) }
+        PadList(keys, st, emptyList(), items.size, { i ->
+            val item = items[i]
+            val installed = model.installedApps[item.id]
+            val name = if (installed?.id == GOLD) "PPSSPP Gold" else item.name
+            if (installed != null) Line(name, "${installed.version}, installed", noteColor = Look.GOOD)
+            else Line(name, "${item.version}, ${formatBytes(item.bytes)}, " + if (context.cachedApk(item).isFile) "downloaded" else "from ${item.source}",
+                noteColor = if (item in model.needed) Look.WARN else Look.GRAY)
+        }) { hit ->
+            if (hit is Hit.Row && enabled) {
+                val item = items[hit.at]
                 val installed = model.installedApps[item.id]
-                Card(Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            val title = if (installed?.id == GOLD) "PPSSPP Gold" else item.name
-                            Text("$title · ${installed?.version ?: item.version}", style = MaterialTheme.typography.titleMedium)
-                            Text(item.label, style = MaterialTheme.typography.bodyMedium)
-                            if (installed == null) {
-                                val source = if (context.cachedApk(item).isFile) "Offline APK" else item.source
-                                Text("$source · ${formatBytes(item.bytes)}", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                        if (installed != null) {
-                            OutlinedButton(enabled = enabled, onClick = {
-                                runCatching {
-                                    context.startActivity(checkNotNull(context.packageManager.getLaunchIntentForPackage(installed.id)))
-                                }.onFailure { finish("Unable to open ${item.name}.") }
-                            }) { Text("Open") }
-                        } else {
-                            Button(enabled = enabled, onClick = { choice = item }) { Text("Install") }
-                        }
-                    }
-                }
+                if (installed == null) choice = item
+                else runCatching {
+                    context.startActivity(checkNotNull(context.packageManager.getLaunchIntentForPackage(installed.id)))
+                }.onFailure { finish("Unable to open ${item.name}.") }
             }
         }
     }

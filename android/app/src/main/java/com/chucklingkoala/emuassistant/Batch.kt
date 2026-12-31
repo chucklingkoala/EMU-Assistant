@@ -1,27 +1,40 @@
 package com.chucklingkoala.emuassistant
 
+import java.util.Locale
 import kotlin.math.ceil
 
 internal const val GIB4 = 4294967296L
 
-internal data class Pick(val source: String, val relative: String, val bytes: Long)
-internal data class Batch(val items: List<Pick>, val bytes: Long)
+/** [there]: the size of the file the destination already has. It stays, and only its details are imported. */
+internal data class Pick(val source: String, val relative: String, val bytes: Long, val there: Long? = null)
+/** [bytes] counts what is still to be copied. */
+internal data class Batch(val items: List<Pick>, val bytes: Long) {
+    val todo = items.filter { it.there == null }
+    val same = items.filter { it.there == it.bytes }
+    /** Different here, so they stay. */
+    val kept = items.filter { it.there != null && it.there != it.bytes }
+}
 
-internal fun planBatch(paths: List<String>, romRoot: String?, pspRoot: String? = null, size: (String) -> Long): Batch {
+/** Where a path of the drive goes below the ROM folder of this device. */
+internal fun placeOf(path: String, romRoot: String?, pspRoot: String?): String = pspRelative(path, pspRoot)
+    ?: if (!romRoot.isNullOrBlank() && path.startsWith("$romRoot/", true)) path.drop(romRoot.length + 1) else path
+
+internal fun planBatch(paths: List<String>, romRoot: String?, pspRoot: String? = null,
+                       there: (String) -> Long? = { null }, size: (String) -> Long): Batch {
     require(paths.isNotEmpty()) { "Select at least one game." }
     val destinations = mutableSetOf<String>()
     var total = 0L
     val picks = paths.distinct().map { path ->
-        val relative = pspRelative(path, pspRoot) ?: if (!romRoot.isNullOrBlank() && path.startsWith("$romRoot/", true))
-            path.drop(romRoot.length + 1) else path
+        val relative = placeOf(path, romRoot, pspRoot)
         require(relative.split('/').all { name ->
             name.isNotBlank() && !name.startsWith('.') && name.none { it.isISOControl() || it in "\\:" }
         }) { "Unsupported destination path." }
         require(destinations.add(relative.lowercase())) { "Duplicate destination in selection." }
         val bytes = size(path)
         require(bytes >= 0)
-        total = Math.addExact(total, bytes)
-        Pick(path, relative, bytes)
+        val existing = there(relative)
+        if (existing == null) total = Math.addExact(total, bytes)
+        Pick(path, relative, bytes, existing)
     }
     return Batch(picks, total)
 }
@@ -39,9 +52,11 @@ internal fun measure(total: Long, completed: Long, size: Long, current: Long,
     return TransferStats(if (work == 0.0) 1f else (done / work).toFloat(), rate / 1048576, eta)
 }
 
-internal fun formatBytes(bytes: Long) = when {
-    bytes >= 1073741824L -> "%.2f GiB".format(bytes / 1073741824.0)
-    bytes >= 1048576 -> "%.1f MiB".format(bytes / 1048576.0)
-    bytes >= 1024 -> "%.1f KiB".format(bytes / 1024.0)
-    else -> "$bytes B"
+/** Written like the Windows app does. */
+internal fun formatBytes(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    var value = bytes / 1024.0
+    var unit = 0
+    while (value >= 1024 && unit < 3) { value /= 1024; unit++ }
+    return "%.1f %s".format(Locale.ROOT, value, listOf("KB", "MB", "GB", "TB")[unit])
 }

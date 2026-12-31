@@ -47,14 +47,14 @@ internal fun copyVerified(
 internal fun importFile(
     context: Context, volume: NtfsVolume, path: String, testOnly: Boolean = false,
     tree: Uri? = null, card: String? = null, relative: String = path.substringAfterLast('/'),
-    planned: Long = volume.size(path),
+    planned: Long = volume.size(path), shelf: Shelf? = null,
     progress: (Long, Boolean) -> Unit
 ): String {
     val name = path.substringAfterLast('/')
     require(name.isNotBlank() && !name.startsWith('.') && name.none { it.isISOControl() || it in "\\:" })
     requireSpace(planned, freeSpace(context, card))
     val resolver = context.contentResolver
-    val staged = stageFile(resolver, tree, relative)
+    val staged = stageFile(resolver, tree, relative, shelf)
     val uri = staged.uri
     try {
         val result = copyVerified(planned, { checkNotNull(resolver.openOutputStream(uri)) },

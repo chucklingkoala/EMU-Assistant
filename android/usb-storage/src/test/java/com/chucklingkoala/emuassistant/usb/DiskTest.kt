@@ -94,8 +94,11 @@ class DiskTest {
         val badTag: Boolean = false,
         val capacityBytes: Int = 32,
         val capacityResidue: Int = 0,
-        val shortSector: Boolean = false
+        val shortSector: Boolean = false,
+        var failures: Int = 0
     ) : BulkPipe {
+        var recovered = 0
+        override fun recover() { recovered++ }
         val commands = mutableListOf<Int>()
         lateinit var packet: ByteBuffer
         override fun sendCommand(packet: ByteArray) {
@@ -112,6 +115,7 @@ class DiskTest {
                 if (commands.last() == 0x9e) b.putInt(capacityResidue)
             } else {
                 assertEquals(packet.getInt(8), buffer.size)
+                if (commands.last() == 0x28 && failures-- > 0) throw TransferFailed("No memory")
                 when (commands.last()) {
                     0x25 -> b.putInt(if (large) -1 else 4095).putInt(512)
                     0x9e -> {
@@ -159,6 +163,29 @@ class DiskTest {
         assertThrows(IllegalStateException::class.java) {
             BulkDisk(Pipe(large = true, capacityBytes = 16, capacityResidue = 24))
         }
+    }
+
+    @Test fun aFailedReadRecoversAndIsSentAgain() {
+        val pipe = Pipe(failures = 2)
+        val disk = BulkDisk(pipe)
+        assertEquals(512, disk.read(42).size)
+        assertEquals(2 to listOf(0x25, 0x28, 0x28, 0x28), pipe.recovered to pipe.commands)
+        pipe.failures = 3
+        assertThrows(TransferFailed::class.java) { disk.read(42) }
+        // the next read works again
+        pipe.failures = 0
+        assertEquals(512, disk.read(42).size)
+    }
+
+    @Test fun readsInPartsTheKernelAlwaysHasMemoryFor() {
+        fun parts(size: Int, answer: (Int) -> Int): Pair<Int, List<Pair<Int, Int>>> {
+            val asked = mutableListOf<Pair<Int, Int>>()
+            return receiveInParts(ByteArray(size)) { offset, length -> asked += offset to length; answer(length) } to asked
+        }
+        assertEquals(65536 to listOf(0 to 16384, 16384 to 16384, 32768 to 16384, 49152 to 16384), parts(65536) { it })
+        assertEquals(16 to listOf(0 to 32), parts(32) { 16 })
+        assertEquals(13 to listOf(0 to 13), parts(13) { it })
+        assertThrows(TransferFailed::class.java) { parts(512) { -1 } }
     }
 
     @Test fun stillRejectsPartialSectors() {

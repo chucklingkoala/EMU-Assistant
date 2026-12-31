@@ -13,6 +13,18 @@ class BatchTest {
         assertEquals(8589934598L, batch.bytes)
     }
 
+    @Test fun filesTheDeviceHasStayAndAreNotCounted() {
+        val here = mapOf("snes/same.zip" to 7L, "snes/other.zip" to 8L)
+        val batch = planBatch(listOf("ROMs/snes/same.zip", "ROMs/snes/other.zip", "ROMs/snes/new.zip"), "ROMs", null, here::get) { 7 }
+        assertEquals(listOf("snes/new.zip") to 7L, batch.todo.map { it.relative } to batch.bytes)
+        assertEquals("snes/same.zip" to "snes/other.zip", batch.same.single().relative to batch.kept.single().relative)
+    }
+
+    @Test fun sizesReadLikeTheWindowsApp() {
+        assertEquals(listOf("1023 B", "1.0 KB", "1.7 GB", "3.6 TB"),
+            listOf(1023L, 1024L, 1793032192L, 4000000000000L).map(::formatBytes))
+    }
+
     @Test fun rejectCollisionsAndTraversalBeforeWriting() {
         for (paths in listOf(listOf("a", "A"), listOf("a/../b"), listOf("/root"), emptyList())) {
             assertThrows(IllegalArgumentException::class.java) { planBatch(paths, null) { 1 } }
