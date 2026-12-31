@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "tool_version": "0.7.0",
+  "source_machine": "EXAMPLE",
+  "updated_unix": 1700000000,
+  "complete": true,
+  "catalog": {
+    "roots": {
+      "es_root": "D:\\ES-DE",
+      "rom_dir": "D:\\Games\\ROMs",
+      "media_dir": "D:\\ES-DE\\downloaded_media"
+    },
+    "systems": [],
+    "emulators": {},
+    "globals": [],
+    "warnings": [],
+    "unused_emulators": []
+  },
+  "profiles": {},
+  "play": null,
+  "contributors": {},
+  "adding": [],
+  "added_systems": {},
+  "added_rules": {},
+  "added_commands": []
+}
